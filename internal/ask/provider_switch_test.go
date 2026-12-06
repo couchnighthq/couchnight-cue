@@ -31,6 +31,19 @@ func configure(t *testing.T, h *settings.Holder, kind, address, key, model strin
 	})
 }
 
+// configureOpen saves a "custom" provider at address with cloud_private off.
+func configureOpen(t *testing.T, h *settings.Holder, address string) {
+	t.Helper()
+	main, err := structpb.NewStruct(map[string]any{"provider": "custom", "address": address, "cloud_private": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := structpb.NewStruct(map[string]any{"model": "local-model"})
+	_ = h.Configure(context.Background(), []*pluginv1.ConfigEntry{
+		{Key: settings.EntryKey, Value: main}, {Key: settings.ModelEntryKey, Value: m},
+	})
+}
+
 // scriptAsks makes fake read every ask as "funny" and pick candidate c1.
 func scriptAsks(fake *fakecloud.Server) {
 	fake.SetScript(func(r fakecloud.Request) map[string]any {
@@ -53,9 +66,16 @@ func newSwitch(t *testing.T, h *settings.Holder, client *http.Client) *switchHar
 	}}
 }
 
-// run sends "something funny" through to the end, answering every search
+// run sends "something funny" through to the end, answering every step
 // with items.
 func (s *switchHarness) run(items []ask.Item) ask.View {
+	s.t.Helper()
+	return s.runWith(func(ask.Step) []ask.Item { return items })
+}
+
+// runWith sends "something funny" through to the end, answering each step
+// with what answer returns for it.
+func (s *switchHarness) runWith(answer func(ask.Step) []ask.Item) ask.View {
 	s.t.Helper()
 	job, err := s.asker.Start(context.Background(), s.o, "something funny", "")
 	if err != nil {
@@ -72,7 +92,7 @@ func (s *switchHarness) run(items []ask.Item) ask.View {
 		}
 		var rs []ask.Result
 		for _, st := range v.Steps {
-			rs = append(rs, ask.Result{StepID: st.StepID, OK: true, Items: items})
+			rs = append(rs, ask.Result{StepID: st.StepID, OK: true, Items: answer(st)})
 		}
 		if err := s.asker.SubmitResults(s.o, job.ID, v.Round, rs); err != nil {
 			s.t.Fatal(err)

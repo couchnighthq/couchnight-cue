@@ -133,20 +133,29 @@ type Asker struct {
 // Wait blocks until no background work runs. Tests use it.
 func (a *Asker) Wait() { a.wg.Wait() }
 
-// private reports whether the running provider is cloud with cloud_private
-// on, so the model must not see the profile's memory or viewing history
-// (private.go).
-func (a *Asker) private() bool {
-	return a.Settings != nil && a.Settings.Settings().PrivateCloud()
+// snapshot reads the running settings once. Each model call uses one
+// snapshot both to decide privacy and to choose the provider, so an owner's
+// save in between cannot mix the two.
+func (a *Asker) snapshot() settings.Settings {
+	if a.Settings == nil {
+		return settings.Defaults()
+	}
+	return a.Settings.Settings()
 }
 
-// model returns the model for one call: a.Model, wrapped in Private with the
-// profile's memory when private() holds.
-func (a *Asker) model(mem profilestore.Memory) Model {
-	if a.private() {
-		return Private(a.Model, mem)
+// model returns the model for one call under settings s: a.Model bound to s
+// when it reads settings itself (SettingsBinder), wrapped in Private with
+// the profile's memory when s is a cloud provider with cloud_private on, so
+// the model never sees the profile's memory or viewing history (private.go).
+func (a *Asker) model(s settings.Settings, mem profilestore.Memory) Model {
+	m := a.Model
+	if b, ok := m.(SettingsBinder); ok {
+		m = b.WithSettings(s)
 	}
-	return a.Model
+	if s.PrivateCloud() {
+		m = Private(m, mem)
+	}
+	return m
 }
 
 func (a *Asker) chattiness() settings.Chattiness {
@@ -381,7 +390,8 @@ func (a *Asker) understand(o Owner, id string) {
 			return nil
 		})
 	}
-	private := a.private()
+	snap := a.snapshot()
+	private := snap.PrivateCloud()
 	list := GenreList(v.open.seen, v.open.genres)
 	if private {
 		// The genre names Cue saw in the profile's earlier results are kept
@@ -393,7 +403,7 @@ func (a *Asker) understand(o Owner, id string) {
 	err := errNoModel
 	if a.Model != nil {
 		ctx, cancel := a.modelCtx(v.ctx)
-		u, err = a.model(v.open.mem).Understand(ctx, v.text, v.open.turns, v.open.mem, list, a.chattiness())
+		u, err = a.model(snap, v.open.mem).Understand(ctx, v.text, v.open.turns, v.open.mem, list, a.chattiness())
 		cancel()
 	}
 	if err != nil {
@@ -505,7 +515,7 @@ func (a *Asker) pick(o Owner, id string) {
 	err := errNoModel
 	if a.Model != nil {
 		ctx, cancel := a.modelCtx(v.ctx)
-		res, err = a.model(v.open.mem).Pick(ctx, v.text, v.filters, cands, ch)
+		res, err = a.model(a.snapshot(), v.open.mem).Pick(ctx, v.text, v.filters, cands, ch)
 		cancel()
 	}
 	var reply string

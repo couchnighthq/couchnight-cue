@@ -20,6 +20,15 @@ import (
 // both from what the profile watched. Cue only ever receives Silo's ids, so
 // no user or profile name reaches the model either way.
 
+// SettingsBinder is a Model that reads the provider settings itself (the
+// model client does). WithSettings returns the same model fixed to one
+// settings snapshot, so the ask flow decides privacy and the model picks
+// its provider from the same read: a save between the two can never send
+// an unfiltered request to a private cloud provider.
+type SettingsBinder interface {
+	WithSettings(s settings.Settings) Model
+}
+
 // CloudPrivateSkips are the step kinds the ask flow never asks for when the
 // provider is cloud and cloud_private is on. Silo builds both from the
 // profile's viewing history, Continue Watching and Next Up included.
