@@ -27,14 +27,14 @@ const (
 )
 
 func replyNoMatch(title string) string {
-	return fmt.Sprintf("I couldn't find %q in your library.", title)
+	return fmt.Sprintf(`I couldn't find "%s" in your library.`, title)
 }
 
 func replyFound(title string, n int) string {
 	if n == 1 {
-		return fmt.Sprintf("Here's %q from your library.", title)
+		return fmt.Sprintf(`Here's "%s" from your library.`, title)
 	}
-	return fmt.Sprintf("I found %d titles called %q in your library.", n, title)
+	return fmt.Sprintf(`I found %d titles called "%s" in your library.`, n, title)
 }
 
 // leadingVerbs are dropped from the start of an ask, only as whole words.

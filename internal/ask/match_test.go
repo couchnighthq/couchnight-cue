@@ -133,3 +133,22 @@ func TestNoMatchReply(t *testing.T) {
 		t.Fatalf("reply = %q, want %q", out.Reply, want)
 	}
 }
+
+// A title with a quote mark or a backslash reaches the person as typed, not
+// escaped.
+func TestReplyKeepsTitleAsTyped(t *testing.T) {
+	const title = `Dune "Part Two" \ Extended`
+	steps := SearchSteps(SearchQueries(title))
+	out := Decide(steps, []Result{ok(steps[0].StepID)})
+	if want := `I couldn't find "Dune "Part Two" \ Extended" in your library.`; out.Reply != want {
+		t.Fatalf("no-match reply = %q, want %q", out.Reply, want)
+	}
+	one := Decide(steps, []Result{ok(steps[0].StepID, item("1", title, 2024))})
+	if want := `Here's "Dune "Part Two" \ Extended" from your library.`; one.Reply != want {
+		t.Fatalf("one-card reply = %q, want %q", one.Reply, want)
+	}
+	two := Decide(steps, []Result{ok(steps[0].StepID, item("1", title, 2024), item("2", title, 2025))})
+	if want := `I found 2 titles called "Dune "Part Two" \ Extended" in your library.`; two.Reply != want {
+		t.Fatalf("two-card reply = %q, want %q", two.Reply, want)
+	}
+}
