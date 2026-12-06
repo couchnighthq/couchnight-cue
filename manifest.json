@@ -10,7 +10,7 @@
   "presentation": {
     "display_name": "Cue",
     "summary": "CouchNight's assistant: ask for something to watch in plain words.",
-    "description_markdown": "Cue is CouchNight's assistant. It uses a language model from a provider you choose (Ollama today) to answer requests such as \"something short and funny\" from your own libraries.",
+    "description_markdown": "Cue is CouchNight's assistant. It uses a language model from a provider you choose (Ollama on your own network, or a cloud provider such as OpenAI, OpenRouter, Groq, Gemini or Anthropic) to answer requests such as \"something short and funny\" from your own libraries.",
     "setup_markdown": "1. Fill in the provider address, and an API key if your provider needs one.\n2. Set the model (default `gemma4:26b`).\n3. Press Test connection. Cue checks that the address answers, the key is accepted, the model is installed, and the model can call tools.",
     "source_url": "https://github.com/couchnighthq/couchnight-cue",
     "publisher_name": "CouchNight",
@@ -48,7 +48,7 @@
       "title": "Provider",
       "description": "The model provider Cue uses, and how Cue talks.",
       "required": true,
-      "json_schema": "{\"type\":\"object\",\"properties\":{\"provider\":{\"type\":\"string\",\"enum\":[\"ollama\"]},\"address\":{\"type\":\"string\"},\"api_key\":{\"type\":\"string\"},\"cloud_private\":{\"type\":\"boolean\"},\"chattiness\":{\"type\":\"string\",\"enum\":[\"brief\",\"normal\",\"chatty\"]}}}",
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"provider\":{\"type\":\"string\",\"enum\":[\"ollama\",\"openai\",\"openrouter\",\"groq\",\"gemini\",\"anthropic\",\"custom\"]},\"address\":{\"type\":\"string\"},\"api_key\":{\"type\":\"string\"},\"cloud_private\":{\"type\":\"boolean\"},\"chattiness\":{\"type\":\"string\",\"enum\":[\"brief\",\"normal\",\"chatty\"]}}}",
       "admin_form": {
         "fields": [
           {
@@ -59,13 +59,19 @@
             "required": true,
             "default_value": "ollama",
             "options": [
-              { "value": "ollama", "label": "Ollama" }
+              { "value": "ollama", "label": "Ollama" },
+              { "value": "openai", "label": "OpenAI" },
+              { "value": "openrouter", "label": "OpenRouter" },
+              { "value": "groq", "label": "Groq" },
+              { "value": "gemini", "label": "Google Gemini" },
+              { "value": "anthropic", "label": "Anthropic" },
+              { "value": "custom", "label": "Other OpenAI-compatible service" }
             ]
           },
           {
             "key": "address",
             "label": "Address",
-            "description": "The provider's base URL, for example http://192.168.1.224:11434.",
+            "description": "The provider's base URL. Usual addresses: Ollama http://192.168.1.224:11434, OpenAI https://api.openai.com, OpenRouter https://openrouter.ai/api/v1, Groq https://api.groq.com/openai, Gemini https://generativelanguage.googleapis.com, Anthropic https://api.anthropic.com.",
             "control": "ADMIN_FORM_CONTROL_TEXT",
             "placeholder": "http://192.168.1.224:11434",
             "required": true,
@@ -74,14 +80,14 @@
           {
             "key": "api_key",
             "label": "API key",
-            "description": "Leave empty when the provider needs no key. Cue sends it only to the address above.",
+            "description": "OpenAI, OpenRouter, Groq, Gemini and Anthropic need one; Ollama and other services may not. Cue sends it only to the address above, and a cloud key only over https.",
             "control": "ADMIN_FORM_CONTROL_PASSWORD",
             "secret": true
           },
           {
             "key": "cloud_private",
             "label": "Cloud privacy",
-            "description": "With a cloud provider, ask it not to keep or train on Cue's requests.",
+            "description": "With any provider except Ollama, send only the ask, earlier asks in the conversation and title details. Never send profile memory or titles from For You and Watch Tonight, which come from viewing history.",
             "control": "ADMIN_FORM_CONTROL_SWITCH",
             "default_value": true
           },

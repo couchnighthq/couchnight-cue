@@ -71,8 +71,8 @@ func TestManifestDeclaresSettings(t *testing.T) {
 	if provider == nil || provider.GetControl() != pluginv1.AdminFormControl_ADMIN_FORM_CONTROL_SELECT {
 		t.Fatalf("provider = %v, want a select", provider)
 	}
-	if got := optionValues(provider); len(got) != 1 || got[0] != "ollama" {
-		t.Fatalf("provider options = %v, want only ollama", got)
+	if got, _ := json.Marshal(optionValues(provider)); string(got) != `["ollama","openai","openrouter","groq","gemini","anthropic","custom"]` {
+		t.Fatalf("provider options = %s, want the seven provider types", got)
 	}
 
 	chattiness := field(t, main, "chattiness")
