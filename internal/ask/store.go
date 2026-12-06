@@ -104,17 +104,27 @@ func newID() string {
 // as "play", gives a job already done with the "Which title" reply and no
 // steps. An empty conversationID gets a new one; a given one is kept as is.
 func (s *Store) Create(o Owner, text, conversationID string) (*Job, error) {
-	return s.create(o, text, conversationID, false)
+	return s.create(o, text, conversationID, false, "")
 }
 
 // CreateFollowUp starts a follow-up ask in an existing conversation. It
 // skips the word search: the job starts thinking, and the open path asks
 // the model first. Text that names nothing ("play") ends as Create's does.
 func (s *Store) CreateFollowUp(o Owner, text, conversationID string) (*Job, error) {
-	return s.create(o, text, conversationID, true)
+	return s.create(o, text, conversationID, true, "")
 }
 
-func (s *Store) create(o Owner, text, conversationID string, followUp bool) (*Job, error) {
+// CreateAnswered starts an ask that is already done with reply, with no
+// cards, no chips and no steps. Cue answers a chip ("Remember that") this
+// way, without the model. An empty conversationID gets a new one; a given
+// one is kept as is.
+func (s *Store) CreateAnswered(o Owner, text, conversationID, reply string) (*Job, error) {
+	return s.create(o, text, conversationID, false, reply)
+}
+
+// create starts o's ask. A non-empty answer makes the job done with that
+// reply.
+func (s *Store) create(o Owner, text, conversationID string, followUp bool, answer string) (*Job, error) {
 	text = strings.TrimSpace(text)
 	if text == "" || utf8.RuneCountInString(text) > MaxTextRunes {
 		return nil, ErrBadText
@@ -126,6 +136,8 @@ func (s *Store) create(o Owner, text, conversationID string, followUp bool) (*Jo
 	job.ctx, job.cancel = context.WithCancel(context.Background())
 	job.open.followUp = followUp
 	switch {
+	case answer != "":
+		job.status, job.reply = StatusDone, answer
 	case cleanTitle(text) == "":
 		job.status, job.reply = StatusDone, replyWhichTitle
 	case followUp:

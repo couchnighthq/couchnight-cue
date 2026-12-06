@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/couchnighthq/couchnight-cue/internal/profilestore"
 )
 
 // answer posts one result per step of the open round, made by fn, and
@@ -199,7 +201,7 @@ func TestNoRequestCardWhenStatusStepFails(t *testing.T) {
 		"unsupported": {OK: false, Error: "unsupported_step"},
 		"no answer":   {OK: true},
 	} {
-		if cards, prefix := RequestCards(missingTitle, status, search, 0); len(cards) != 0 || prefix != "" {
+		if cards, prefix := RequestCards(missingTitle, status, search, 0, nil); len(cards) != 0 || prefix != "" {
 			t.Errorf("%s: cards = %+v, prefix %q, want none", name, cards, prefix)
 		}
 	}
@@ -242,7 +244,7 @@ func TestRequestCardItemRules(t *testing.T) {
 	long := toRequest(3, "Very Long")
 	long.RuntimeMinutes = 400
 	search := Result{OK: true, Items: []Item{inLibrary, noTMDB, long}}
-	cards, _ := RequestCards("something short", mayRequest(true), search, 0)
+	cards, _ := RequestCards("something short", mayRequest(true), search, 0, nil)
 	if len(cards) != 1 || cards[0].TMDBID != 3 {
 		t.Fatalf("cards = %+v, want only the long title: no runtime filter, but no library or tmdb-less items", cards)
 	}
@@ -273,7 +275,7 @@ func TestNotRequestableItems(t *testing.T) {
 	// A title already waiting for approval still shows, with its state.
 	pending := toRequest(2, missingTitle)
 	pending.Requestable, pending.NotRequestableReason, pending.RequestState = &no, "quota_exceeded", "pending"
-	cards, _ := RequestCards(missingTitle, mayRequest(true), Result{OK: true, Items: []Item{pending}}, 1)
+	cards, _ := RequestCards(missingTitle, mayRequest(true), Result{OK: true, Items: []Item{pending}}, 1, nil)
 	if len(cards) != 1 || cards[0].RequestState != RequestWaiting {
 		t.Fatalf("cards = %+v, want the pending title with waiting_for_approval", cards)
 	}
@@ -286,7 +288,7 @@ func TestRequestStateOnCards(t *testing.T) {
 		it.RequestState = st
 		items = append(items, it)
 	}
-	cards, _ := RequestCards(missingTitle, mayRequest(true), Result{OK: true, Items: items}, 0)
+	cards, _ := RequestCards(missingTitle, mayRequest(true), Result{OK: true, Items: items}, 0, nil)
 	want := []string{RequestWaiting, RequestRequested, RequestRequested}
 	if len(cards) != 3 {
 		t.Fatalf("cards = %+v, want 3", cards)
@@ -299,7 +301,7 @@ func TestRequestStateOnCards(t *testing.T) {
 			t.Errorf("card %d reason = %q, want %q", i, cards[i].Reason, ReasonRequested)
 		}
 	}
-	cards, _ = RequestCards(missingTitle, mayRequest(true), Result{OK: true, Items: items[3:]}, 0)
+	cards, _ = RequestCards(missingTitle, mayRequest(true), Result{OK: true, Items: items[3:]}, 0, nil)
 	if len(cards) != 1 || cards[0].RequestState != "" || cards[0].Reason != ReasonRequest {
 		t.Fatalf("cards = %+v, want no request_state and the plain reason", cards)
 	}
@@ -311,11 +313,89 @@ func TestAnswerKeepsAtMostMaxCards(t *testing.T) {
 		lib = append(lib, Card{Kind: CardPlay, ItemID: string(rune('a' + i))})
 	}
 	o := openState{askedRequests: true, requestStatus: mayRequest(true), requestSearch: Result{OK: true, Items: []Item{toRequest(1, missingTitle)}}}
-	reply, cards := withRequests(o, missingTitle, "Here.", lib)
+	reply, cards := withRequests(o, missingTitle, "Here.", lib, nil)
 	if len(cards) != MaxCards || cards[0].Kind != CardRequest || cards[MaxCards-1].ItemID != "e" {
 		t.Fatalf("cards = %+v, want the Request card and the first 5 library cards", cards)
 	}
 	if !strings.HasSuffix(reply, " Here.") {
 		t.Fatalf("reply = %q, want the request sentence before the library reply", reply)
+	}
+}
+
+// withGenres returns it with genres set.
+func withGenres(it Item, genres ...string) Item {
+	it.Genres = genres
+	return it
+}
+
+// remember saves avoid as the profile's remembered genres to avoid, as a
+// "Remember that" in an earlier conversation would have.
+func (h *openHarness) remember(avoid ...string) {
+	h.t.Helper()
+	err := h.asker.Profiles.Update(context.Background(), h.o.UserID, h.o.ProfileID, func(e *profilestore.Entry) {
+		e.Memory.AvoidGenres = avoid
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// scaryAndCalm is a request search with one unnamed horror title and one
+// unnamed comedy.
+var scaryAndCalm = []Item{withGenres(toRequest(1, "Scary One"), "Horror"), withGenres(toRequest(2, "Calm One"), "Comedy")}
+
+func TestRememberedAvoidFiltersRequestCards(t *testing.T) {
+	h := newOpen(t, pickAll())
+	h.remember("Horror")
+	id := h.missRound1("something to watch")
+	v := h.answer(id, requestWorld{status: mayRequest(true), requests: scaryAndCalm}.result)
+	if v.Status != StatusDone || len(v.Cards) != 1 || v.Cards[0].TMDBID != 2 {
+		t.Fatalf("answer = %+v, want only the comedy's Request card", v)
+	}
+}
+
+func TestChatAvoidFiltersRequestCards(t *testing.T) {
+	h := newOpen(t, &fakeModel{understand: understandAs(Filters{Query: "funny", AvoidGenres: []string{"Horror"}})})
+	id := h.missRound1("something funny, no horror")
+	v := h.answer(id, requestWorld{status: mayRequest(true), requests: scaryAndCalm}.result)
+	if v.Status != StatusDone || len(v.Cards) != 1 || v.Cards[0].TMDBID != 2 {
+		t.Fatalf("answer = %+v, want only the comedy's Request card", v)
+	}
+}
+
+func TestRequestCardGenreRules(t *testing.T) {
+	exact := withGenres(toRequest(1, missingTitle), "Horror") // named, with an avoided genre
+	noGenres := toRequest(2, "Unknown Genres")
+	comedy := withGenres(toRequest(3, "A Comedy"), "Comedy")
+	horror := withGenres(toRequest(4, "A Horror"), "horror")
+	series := withGenres(toRequest(5, "A Series"), "Sci-Fi & Fantasy")
+	search := Result{OK: true, Items: []Item{exact, noGenres, comedy, horror, series}}
+
+	cards, _ := RequestCards(missingTitle, mayRequest(true), search, 0, []string{"Horror", "Science Fiction"})
+	var got []int
+	for _, c := range cards {
+		got = append(got, c.TMDBID)
+	}
+	if len(got) != 2 || got[0] != 1 || got[1] != 3 {
+		t.Fatalf("cards = %v, want the named horror title 1 and the comedy 3: no unknown genres, no horror, no Sci-Fi & Fantasy series", got)
+	}
+
+	// With nothing to avoid, a title with unknown genres still gets a card.
+	cards, _ = RequestCards("something", mayRequest(true), Result{OK: true, Items: []Item{noGenres}}, 0, nil)
+	if len(cards) != 1 {
+		t.Fatalf("cards = %+v, want the title with unknown genres when nothing is avoided", cards)
+	}
+}
+
+func TestModelDownRequestCardsUseRememberedAvoids(t *testing.T) {
+	h := newOpen(t, nil)
+	h.remember("Horror")
+	id := h.start("something scary")
+	// Round 1 finds only a horror title, which the remembered avoid drops,
+	// so no library card is left and unnamed Request cards may show.
+	h.answer(id, func(Step) Result { return Result{OK: true, Items: []Item{movie("w1", 90, "Horror")}} })
+	v := h.answer(id, requestWorld{status: mayRequest(true), requests: scaryAndCalm}.result)
+	if v.Status != StatusDone || len(v.Cards) != 1 || v.Cards[0].TMDBID != 2 {
+		t.Fatalf("answer = %+v, want only the comedy's Request card", v)
 	}
 }

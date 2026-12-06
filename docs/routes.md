@@ -103,16 +103,16 @@ Cue sends `request_status` with empty `params`, and `search_request_media` with 
 
 An ask whose word search finds no exact title goes to the model. Cue's rules decide what the model may do: the model only proposes filters, picks from the results and words the reasons.
 
-1. The results route answers 202 at once and the ask shows `thinking`. In the background the model reads the ask, with the profile's remembered genres, into filters: search words, a named title ("like Arcane"), runtime limits, genres to avoid, and hints (genres, mood, years, who is watching).
+1. The results route answers 202 at once and the ask shows `thinking`. In the background the model reads the ask, with the profile's remembered genres, into filters: search words, a named title ("like Arcane"), runtime limits, genres the person said to leave out, and hints (genres, mood, years, who is watching). Degrees such as "not too scary" go in the mood and remove no title. A wish such as "something a little scary" names a wanted genre, Horror.
 2. Round 2 asks for `search_catalog` with the model's search words (when it gave any), `for_you`, `watch_tonight`, and `search_catalog` for the named title.
 3. When round 2 finds the named title by its exact name, round 3 asks for `similar` with its `item_id`. An open ask therefore takes 2 or 3 rounds.
-4. Cue merges the candidates in the order similar, search, watch tonight, for you; drops items without `item_id`, repeats and the named title itself; applies the hard filters; and keeps 50. The hard filters are the runtime limits (a title with no runtime fails a set limit, which drops most series) and the genres to avoid, matched case-insensitively. Avoiding a movie genre also avoids TMDB's TV genre that holds it: "Science Fiction" also drops "Sci-Fi & Fantasy".
+4. Cue merges the candidates in the order similar, search, watch tonight, for you; drops items without `item_id`, repeats and the named title itself; applies the hard filters; and keeps 50. The hard filters are the runtime limits (a title with no runtime fails a set limit, which drops most series) and the genres to avoid, matched case-insensitively. Avoiding a movie genre also avoids TMDB's TV genre that holds it: "Science Fiction" also drops "Sci-Fi & Fantasy". The genres to avoid are the profile's remembered ones, the conversation's (below) and the ones this ask said, minus any genre this ask wants.
 5. In the background the model picks titles. A pick becomes a card only when it names a candidate, is not a repeat and meets the hard filters. Fewer than 3 cards are topped up from the candidates in order; at most 6 are shown. The reply carries up to 3 `suggestions` for follow-up chips.
 6. Chattiness cuts each reason to 80, 160 or 280 characters and the reply to 1, 2 or 4 sentences (brief, normal, chatty).
 
 Each model call has its own 30 second limit. When the model is unreachable, too slow or answers something Cue cannot read, Cue answers without chips:
 
-- When reading the ask failed, the cards are up to 6 word-search results, minus the profile's remembered genres to avoid, each with "Matches the words you typed."
+- When reading the ask failed, the cards are up to 6 word-search results, minus the profile's remembered genres to avoid and the conversation's, each with "Matches the words you typed."
 - When only picking failed, the cards are the first 6 checked candidates, each with the reason for its source: "Matches the words you typed.", "Similar to <title>.", "On your Watch Tonight list." or "Recommended for you."
 - When no candidate passes the filters, the ask ends with no cards and "Nothing in your library fits that right now."
 - When every candidate step fails, the ask ends `failed` with the retry reply.
@@ -126,7 +126,7 @@ A Request card (`kind: "request"`) offers a title the library lacks. Silo decide
 3. Cue makes no Request card unless `request_status` came back `ok` with `may_request: true`. A failed or unsupported step means "may not request".
 4. Cue skips items with an `item_id` (the library has them), items without a `tmdb_id`, and items with `requestable: false` unless they have an active request. When the account has used up its requests (`not_requestable_reason: quota_exceeded`), the reply starts "You've used up your requests for now."
 5. A title that exactly matches the ask, by the rule for exact titles above, gets a Request card before the library cards. Other titles get Request cards only when no library card is left. At most 3 Request cards are shown, in Silo's order, and the whole answer holds at most 6 cards.
-6. Cue applies no runtime limit to Request cards: Silo's request search gives no runtime.
+6. Cue applies no runtime limit to Request cards: Silo's request search gives no runtime. Request cards meet the same genres to avoid as the library cards, and when the model could not read the ask, the profile's remembered ones plus the conversation's. A title the ask names exactly keeps its card whatever its genres. Any other title is dropped when it has an avoided genre, or when any genre is avoided and the title has no genres. Silo's request search sends no genres today, so under an avoid only exactly named titles get Request cards.
 7. The reason is "Not in your library yet. You can request it." A title with an active request gets `request_state` instead of a Request button: `pending` gives `waiting_for_approval`, and `approved` or `processing` give `requested`. Its reason is "Not in your library yet. It has already been requested."
 8. The reply starts with `"<title>" isn't in your library yet, but you can request it.` for an exact match, or is "Nothing in your library fits, but you can request one of these." when only Request cards remain.
 
@@ -152,11 +152,24 @@ Cue adds the reply as one turn to the conversation when the profile's entry hold
 
 A follow-up (`conversation_id` of a conversation the profile holds) skips the word search: the ask starts `thinking`, and the model sees the conversation's recent turns. When the model fails, Cue asks one `search_catalog` round for the text and answers from it as above.
 
+### Genres to avoid in a conversation
+
+- A genre the person says to leave out ("no horror") is saved on the conversation and left out of every later ask in it, even when the model's reading of a follow-up drops it. It is not remembered for other conversations.
+- A genre the current ask wants wins over an avoid. Cue ignores a remembered avoid for that ask only, and removes the genre from the conversation's avoids and its pending avoids for the rest of the conversation.
+
+### Asking before remembering
+
+- A lasting statement ("I never want horror", "I love heists") becomes a pending preference on the conversation. A pending avoid leaves titles out of this conversation, and a pending like guides its picks. The reply ends "Want me to remember that you never want Horror?", and the chips "Remember that" and "Just this time" replace the model's `suggestions`.
+- "Remember that" saves the pending preferences to the profile's memory: "Got it. I'll remember that you never want Horror." "Just this time" keeps them out of memory: "Okay, only for this chat." Cue does not offer them again in that conversation, and a pending avoid stays one of its avoids. An unanswered offer ends with the conversation.
+- When an ask overrides a remembered avoid ("something a little scary" with Horror remembered), the reply adds "You asked me to always leave out Horror. Want me to forget that?" with the chip "Forget it". "Forget it" answers "Done. I'll stop leaving out Horror." and removes it from memory.
+- Cue answers a chip's text (case, spaces and end punctuation ignored) at once, as a `done` ask with no cards, no steps and no model call. With nothing waiting for it, the reply is "There's nothing waiting for an answer." and Cue saves nothing. In a conversation the profile holds, the answer keeps its `conversation_id`; in any other, including another profile's or account's, it gets a new one. When saving fails, the reply is "I couldn't save that just now. Try again in a moment." with the same chips, and the offer still waits.
+- A forget statement ("actually, horror is fine") removes the genre at once from memory, from the pending preferences and from the conversation's avoids.
+
 ### Profile memory
 
-Cue keeps one entry per account and profile in Silo's instance state, under `profile/<account id>/<profile id>`: lasting genre preferences, the genre names seen in that profile's results, and recent conversations (README, "Where Cue keeps its data"). Cue reads it only for the account and profile in Silo's headers.
+Cue keeps one entry per account and profile in Silo's instance state, under `profile/<account id>/<profile id>`: lasting genre preferences, the genre names seen in that profile's results, and recent conversations with their avoids and pending preferences (README, "Where Cue keeps its data"). Cue reads it only for the account and profile in Silo's headers.
 
-- Only lasting preferences ("I never want horror", "I love heists") are remembered, as genres to avoid and liked genres. A one-off ("not animated") narrows only that ask. The model forgets a preference when told the opposite.
+- Only lasting preferences the person answered "Remember that" to are remembered, as genres to avoid and liked genres. A one-off ("not animated", "no horror") holds for that conversation only. The model forgets a preference when told the opposite.
 - The model may name genres only from Silo's genre names plus the names Cue has seen in this profile's results, so a library tagged "Horreur" can be matched. A preference that is not a genre ("no Adam Sandler") is not saved, and the reply says Cue can only remember genres.
 - Cue saves the turn before the ask ends. When saving fails, the ask still ends with its answer, and that turn is not saved.
 

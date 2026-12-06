@@ -78,10 +78,29 @@ type Memory struct {
 }
 
 // Conversation is one chat thread: an ask and its follow-ups.
+//
+// Avoid, Pending, Declined and OfferForget were added after the first
+// entries were written; an older entry reads them as empty, so the entry
+// format stays version 1. Each list holds at most MaxGenres names.
 type Conversation struct {
 	ID        string    `json:"id"` // random, made by Cue
 	UpdatedAt time.Time `json:"updated_at"`
 	Turns     []Turn    `json:"turns"` // oldest first, at most MaxTurns
+	// Avoid is the genres the person said to leave out in this chat, pending
+	// ones included. Every later ask in the chat leaves them out.
+	Avoid []string `json:"avoid,omitempty"`
+	// Pending is lasting preferences ("I never want horror") waiting for the
+	// person to answer "Remember that". Until then they count for this chat
+	// only. They are memory for privacy: a cloud model the owner marked
+	// private never sees them.
+	Pending Memory `json:"pending"`
+	// Declined is the names the person answered "Just this time" to in this
+	// chat. Cue does not offer to remember them again in this chat.
+	Declined Memory `json:"declined"`
+	// OfferForget is remembered genres to avoid that an ask in this chat
+	// overrode ("something a little scary" with Horror remembered), waiting
+	// for the person to answer "Forget it".
+	OfferForget []string `json:"offer_forget,omitempty"`
 }
 
 // Turn is one ask and Cue's answer.
@@ -155,6 +174,21 @@ func addNames(list, names []string, max int) []string {
 	}
 	return list
 }
+
+// capNames keeps the first MaxGenres names of list.
+func capNames(list []string) []string {
+	if len(list) > MaxGenres {
+		return list[:MaxGenres]
+	}
+	return list
+}
+
+// AddNames returns list with the names it does not hold yet (case ignored)
+// added, up to MaxGenres.
+func AddNames(list, names []string) []string { return addNames(list, names, MaxGenres) }
+
+// RemoveNames returns a copy of list without names (case ignored).
+func RemoveNames(list, names []string) []string { return removeNames(list, names) }
 
 func removeNames(list, names []string) []string {
 	return slices.DeleteFunc(slices.Clone(list), func(s string) bool { return hasName(names, s) })
@@ -244,6 +278,9 @@ func (s *Store) trim(e *Entry) {
 		if len(c.Turns) > MaxTurns {
 			c.Turns = c.Turns[len(c.Turns)-MaxTurns:]
 		}
+		c.Avoid, c.OfferForget = capNames(c.Avoid), capNames(c.OfferForget)
+		c.Pending.AvoidGenres, c.Pending.Likes = capNames(c.Pending.AvoidGenres), capNames(c.Pending.Likes)
+		c.Declined.AvoidGenres, c.Declined.Likes = capNames(c.Declined.AvoidGenres), capNames(c.Declined.Likes)
 		kept = append(kept, c)
 	}
 	e.Conversations = kept

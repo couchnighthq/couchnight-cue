@@ -2,6 +2,7 @@ package modelclient
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -62,3 +63,44 @@ func TestUnderstandAndPickReadToolCalls(t *testing.T) {
 }
 
 func profileMemory() profilestore.Memory { return profilestore.Memory{} }
+
+// TestUnderstandToolSeparatesAvoidsFromDegrees checks what the understand
+// tool tells the model: only genres said to leave out go in avoid_genres,
+// degrees ("not too scary") go in mood, and a wish that names a genre ("a
+// little scary") puts that genre in genres.
+func TestUnderstandToolSeparatesAvoidsFromDegrees(t *testing.T) {
+	fake := fakeollama.New(fakeollama.Options{Models: []string{settings.DefaultModel}})
+	defer fake.Close()
+	fake.SetScript(func(fakeollama.Chat) map[string]any { return map[string]any{"mood": "not too scary"} })
+	c := New(holderFor(t, fake.URL), nil)
+	if _, err := c.Understand(context.Background(), "something not too scary", nil, profileMemory(), []string{"Horror"}, settings.ChattinessNormal); err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Tools []struct {
+			Function struct {
+				Parameters struct {
+					Properties map[string]struct {
+						Description string `json:"description"`
+					} `json:"properties"`
+				} `json:"parameters"`
+			} `json:"function"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal([]byte(fake.Chats()[0].Body), &body); err != nil || len(body.Tools) != 1 {
+		t.Fatalf("request tools = %+v, %v; want the understand tool", body.Tools, err)
+	}
+	props := body.Tools[0].Function.Parameters.Properties
+	for field, want := range map[string][]string{
+		"avoid_genres":        {"said to leave out", "not too scary", "mood"},
+		"mood":                {"not too scary", "something light"},
+		"genres":              {"a little scary", "Horror"},
+		"forget_avoid_genres": {"earlier in this chat"},
+	} {
+		for _, w := range want {
+			if !strings.Contains(props[field].Description, w) {
+				t.Errorf("%s description = %q, want it to mention %q", field, props[field].Description, w)
+			}
+		}
+	}
+}

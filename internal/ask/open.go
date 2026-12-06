@@ -23,8 +23,9 @@ import (
 // and a search for a named title ("like Arcane"). When that search finds the
 // title, one more round asks for similar titles. Cue then merges and checks
 // the candidates, and in the background asks the model to pick 3 to 6 (pick).
-// Cue's rules check every pick (check.go) and the job saves the turn and any
-// lasting preference in the profile's entry before it ends.
+// Cue's rules check every pick (check.go) and the job saves the turn and the
+// chat's avoids and pending preferences (avoid.go) in the profile's entry
+// before it ends.
 //
 // A follow-up (an ask in a conversation the profile holds) skips the word
 // search and asks the model first, with the conversation's recent turns.
@@ -106,14 +107,16 @@ type openState struct {
 	loaded    bool // turns, mem and seen hold the profile's entry
 	seen      []string
 	genres    []string // genre names seen in this ask's results
-	remember  profilestore.Memory
-	forget    profilestore.Memory
 	notAGenre bool
 	// askedRequests means round 2 held the request steps (request.go);
 	// requestStatus and requestSearch are their results.
 	askedRequests bool
 	requestStatus Result
 	requestSearch Result
+	// conv is the conversation's saved state when the ask started; empty for
+	// a new conversation. change is what this ask changes in it (avoid.go).
+	conv   profilestore.Conversation
+	change chatChange
 }
 
 // Asker runs asks: exact titles and the open path. Routes call Start and
@@ -157,7 +160,12 @@ func (a *Asker) background(fn func()) {
 // Start creates o's ask. A conversationID that o's profile entry holds
 // makes the ask a follow-up; any other conversationID, including one of
 // another account or profile, starts a new conversation with a new id.
+// A chip's text ("Remember that") is answered at once, without the model
+// (answerChip).
 func (a *Asker) Start(ctx context.Context, o Owner, text, conversationID string) (*Job, error) {
+	if chip, ok := ChipOf(text); ok {
+		return a.answerChip(ctx, o, text, conversationID, chip)
+	}
 	var entry profilestore.Entry
 	held := false
 	if conversationID != "" && a.Profiles != nil {
@@ -174,13 +182,15 @@ func (a *Asker) Start(ctx context.Context, o Owner, text, conversationID string)
 	if err != nil {
 		return nil, err
 	}
-	turns := entry.Conversation(conversationID).Turns
+	conv := *entry.Conversation(conversationID)
+	turns := conv.Turns
 	if len(turns) > maxRememberedTurns {
 		turns = turns[len(turns)-maxRememberedTurns:]
 	}
 	thinking := false
 	_ = a.Jobs.Advance(o, job.ID, func(j *Job) error {
 		j.open.turns, j.open.mem, j.open.seen, j.open.loaded = turns, entry.Memory, entry.SeenGenres, true
+		j.open.conv = conv
 		thinking = j.status == StatusThinking
 		return nil
 	})
@@ -188,6 +198,52 @@ func (a *Asker) Start(ctx context.Context, o Owner, text, conversationID string)
 		a.background(func() { a.understand(o, job.ID) })
 	}
 	return job, nil
+}
+
+// answerChip answers chip in o's conversation conversationID with one save
+// of the profile's entry, and returns an ask that is already done. With
+// nothing waiting for the chip, Cue saves nothing and says so. In a
+// conversation o's entry holds, the ask keeps that conversation's id, so the
+// app stays in the chat. In any other conversation, including another
+// account's or profile's, the ask gets a new id.
+func (a *Asker) answerChip(ctx context.Context, o Owner, text, conversationID string, chip Chip) (*Job, error) {
+	var entry profilestore.Entry
+	held := false
+	if conversationID != "" && a.Profiles != nil {
+		e, err := a.Profiles.Load(ctx, o.UserID, o.ProfileID)
+		if err == nil && e.Conversation(conversationID) != nil {
+			entry, held = e, true
+		}
+	}
+	if !held {
+		return a.Jobs.CreateAnswered(o, text, "", replyNothingWaiting)
+	}
+	if !chip.waiting(entry.Conversation(conversationID)) {
+		return a.Jobs.CreateAnswered(o, text, conversationID, replyNothingWaiting)
+	}
+	var reply string
+	uctx, cancel := a.profileCtx(ctx)
+	err := a.Profiles.Update(uctx, o.UserID, o.ProfileID, func(e *profilestore.Entry) {
+		c := e.Conversation(conversationID)
+		if !chip.waiting(c) {
+			// Another ask answered it between the load and this save.
+			reply = replyNothingWaiting
+			return
+		}
+		reply = chip.resolve(e, c)
+		e.AddTurn(conversationID, profilestore.Turn{At: a.Profiles.Now(), Ask: text, Reply: reply, Cards: []profilestore.CardRef{}})
+	})
+	cancel()
+	var again []string
+	if err != nil {
+		// Nothing was saved, so the question still waits.
+		reply, again = replyNotSaved, chipsFor(entry.Conversation(conversationID))
+	}
+	job, jerr := a.Jobs.CreateAnswered(o, text, conversationID, reply)
+	if jerr == nil && len(again) > 0 {
+		_ = a.Jobs.Advance(o, job.ID, func(j *Job) error { j.suggestions = again; return nil })
+	}
+	return job, jerr
 }
 
 // SubmitResults takes the app's results for round. It returns ErrExpired as
@@ -421,23 +477,41 @@ func (a *Asker) understand(o Owner, id string) {
 	f.Query = strings.TrimSpace(f.Query)
 	f.ReferenceTitle = strings.TrimSpace(f.ReferenceTitle)
 	f.RuntimeMin, f.RuntimeMax = max(f.RuntimeMin, 0), max(f.RuntimeMax, 0)
-	f.AvoidGenres, _ = KeepGenres(f.AvoidGenres, list)
-	f.Genres, _ = KeepGenres(f.Genres, list)
+	said, _ := KeepGenres(f.AvoidGenres, list)
+	wants, _ := KeepGenres(f.Genres, list)
+	f.Genres = wants
 	var remember, forget profilestore.Memory
 	var d1, d2 bool
 	remember.AvoidGenres, d1 = KeepGenres(u.Remember.AvoidGenres, list)
 	remember.Likes, d2 = KeepGenres(u.Remember.Likes, list)
 	forget.AvoidGenres, _ = KeepGenres(u.Forget.AvoidGenres, list)
 	forget.Likes, _ = KeepGenres(u.Forget.Likes, list)
+	// A forget applies at once: to memory, to what is pending and to the
+	// chat's avoids.
 	mem := v.open.mem
 	mem.AvoidGenres, mem.Likes = slices.Clone(mem.AvoidGenres), slices.Clone(mem.Likes)
-	mem.Apply(remember, forget)
-	f.AvoidGenres = addNew(f.AvoidGenres, mem.AvoidGenres)
-	f.Genres = addNew(f.Genres, mem.Likes)
+	mem.Apply(profilestore.Memory{}, forget)
+	conv := v.open.conv
+	conv.Avoid = profilestore.RemoveNames(conv.Avoid, forget.AvoidGenres)
+	conv.Pending = profilestore.Memory{
+		AvoidGenres: profilestore.RemoveNames(conv.Pending.AvoidGenres, forget.AvoidGenres),
+		Likes:       profilestore.RemoveNames(conv.Pending.Likes, forget.Likes),
+	}
+	// A lasting statement is not remembered yet: Cue offers it, and until
+	// the person answers it counts for this chat only (avoid.go).
+	offer := Offerable(remember, mem, &conv)
+	chat := addNew(conv.Avoid, offer.AvoidGenres)
+	// The hard list: remembered, this chat's and this ask's avoids, minus
+	// what the ask wants. Liked genres, remembered or pending, only guide
+	// the picks.
+	var overridden []string
+	f.AvoidGenres, overridden = Avoids(mem.AvoidGenres, chat, said, wants)
+	f.Genres = addNew(slices.Clone(wants), mem.Likes)
+	f.Genres = addNew(f.Genres, addNew(conv.Pending.Likes, offer.Likes))
 
 	_ = a.Jobs.Advance(o, id, func(j *Job) error {
 		j.Filters = f
-		j.open.remember, j.open.forget = remember, forget
+		j.open.change = chatChange{avoid: addNew(slices.Clone(said), offer.AvoidGenres), wants: wants, forget: forget, offer: offer, overridden: overridden}
 		j.open.notAGenre = u.NotAGenre || d1 || d2
 		j.round++
 		j.open.phase = phaseCandidate
@@ -537,14 +611,16 @@ func (a *Asker) pick(o Owner, id string) {
 }
 
 // wordAnswer ends an ask the model could not read: up to MaxCards word
-// search results, minus the profile's remembered genres to avoid.
+// search results, minus the profile's remembered genres to avoid and the
+// chat's avoids. The same list applies to the Request cards.
 func (a *Asker) wordAnswer(o Owner, id string) {
 	v, ok := a.view(o, id)
 	if !ok {
 		return
 	}
+	v.filters = Filters{AvoidGenres: addNew(slices.Clone(v.open.mem.AvoidGenres), v.open.conv.Avoid)}
 	pool := map[Source][]Item{SourceSearch: v.words}
-	cards := FallbackCards(mergeCandidates(pool, Item{}, Filters{AvoidGenres: v.open.mem.AvoidGenres}), Filters{AvoidGenres: v.open.mem.AvoidGenres}, a.chattiness())
+	cards := FallbackCards(mergeCandidates(pool, Item{}, v.filters), v.filters, a.chattiness())
 	if len(cards) == 0 {
 		a.finish(o, id, v, replyNothingFits, []Card{}, nil)
 		return
@@ -552,23 +628,43 @@ func (a *Asker) wordAnswer(o Owner, id string) {
 	a.finish(o, id, v, replyWordFallback, cards, nil)
 }
 
-// finish saves the turn, the stated preferences and the seen genres in the
-// profile's entry, then ends the ask. A failed save still ends the ask.
+// finish saves the turn, the chat's changes (avoid.go) and the seen genres
+// in the profile's entry, then ends the ask. When the ask stated a lasting
+// preference, the reply asks whether to remember it and the chips "Remember
+// that" and "Just this time" replace the model's; when it overrode a
+// remembered avoid, the reply offers to forget it with "Forget it". A
+// failed save still ends the ask, without the questions, since nothing
+// waits for an answer.
 func (a *Asker) finish(o Owner, id string, v jobView, reply string, cards []Card, chips []string) {
-	reply, cards = withRequests(v.open, cleanedAsk(v.text), reply, cards)
+	reply, cards = withRequests(v.open, cleanedAsk(v.text), reply, cards, v.filters.AvoidGenres)
 	if a.Profiles != nil {
+		asked := reply
+		var askChips []string
+		if offer := v.open.change.offer; !isEmpty(offer) {
+			asked += " " + offerSentence(offer)
+			askChips = append(askChips, string(ChipRemember), string(ChipJustThisTime))
+		}
+		// Cue asks about a genre once per chat: a name already waiting for
+		// "Forget it" is not asked about again.
+		if over := profilestore.RemoveNames(v.open.change.overridden, v.open.conv.OfferForget); len(over) > 0 {
+			asked += " " + forgetSentence(over)
+			askChips = append(askChips, string(ChipForget))
+		}
 		filters, _ := json.Marshal(v.filters)
-		turn := profilestore.Turn{At: a.Profiles.Now(), Ask: v.text, Filters: filters, Reply: reply, Cards: []profilestore.CardRef{}}
+		turn := profilestore.Turn{At: a.Profiles.Now(), Ask: v.text, Filters: filters, Reply: asked, Cards: []profilestore.CardRef{}}
 		for _, c := range cards {
 			turn.Cards = append(turn.Cards, profilestore.CardRef{ItemID: c.ItemID, Title: c.Title})
 		}
 		ctx, cancel := a.profileCtx(v.ctx)
-		_ = a.Profiles.Update(ctx, o.UserID, o.ProfileID, func(e *profilestore.Entry) {
-			e.Memory.Apply(v.open.remember, v.open.forget)
+		err := a.Profiles.Update(ctx, o.UserID, o.ProfileID, func(e *profilestore.Entry) {
 			e.AddSeenGenres(v.open.genres)
 			e.AddTurn(v.conv, turn)
+			v.open.change.apply(e, e.Conversation(v.conv))
 		})
 		cancel()
+		if err == nil && len(askChips) > 0 {
+			reply, chips = asked, askChips
+		}
 	}
 	if chips == nil {
 		chips = []string{}

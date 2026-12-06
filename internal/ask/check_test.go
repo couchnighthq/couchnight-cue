@@ -112,3 +112,31 @@ func TestCleanSuggestionsAndGenres(t *testing.T) {
 		t.Fatalf("KeepGenres = %v %v", kept, dropped)
 	}
 }
+
+func TestAvoidsRule(t *testing.T) {
+	remembered := []string{"Horror", "Science Fiction", "Western"}
+	chat := []string{"Thriller", "horror"}
+	said := []string{"War", "thriller"}
+	wants := []string{"horror", "Sci-Fi & Fantasy"}
+	avoid, overridden := Avoids(remembered, chat, said, wants)
+	// Horror is wanted. Science Fiction would block its wanted TV pair
+	// Sci-Fi & Fantasy. Repeats are dropped, case ignored.
+	if strings.Join(avoid, ",") != "Western,Thriller,War" {
+		t.Fatalf("avoid = %v, want Western, Thriller, War", avoid)
+	}
+	if strings.Join(overridden, ",") != "Horror,Science Fiction" {
+		t.Fatalf("overridden = %v, want the remembered Horror and Science Fiction", overridden)
+	}
+
+	// TV pairs still apply to what is left: avoiding War drops a series
+	// tagged only War & Politics.
+	got := HardFilter([]Candidate{cand("series", 45, SourceSearch, "War & Politics"), cand("ok", 90, SourceSearch, "Comedy")}, Filters{AvoidGenres: avoid})
+	if len(got) != 1 || got[0].ItemID != "ok" {
+		t.Fatalf("HardFilter = %+v, want only ok", got)
+	}
+
+	// With no wants, nothing is overridden.
+	if avoid, overridden := Avoids(remembered, nil, nil, nil); len(avoid) != 3 || len(overridden) != 0 {
+		t.Fatalf("Avoids with no wants = %v, %v; want all three remembered and none overridden", avoid, overridden)
+	}
+}
