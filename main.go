@@ -41,7 +41,7 @@ func main() {
 	routes.RegisterAsk(router, routes.AskDeps{
 		Jobs:     ask.NewStore(time.Now),
 		Settings: holder,
-		Profiles: profilestore.New(hostState{}),
+		Profiles: profilestore.New(hostState{host: siloHost}),
 		Model:    modelclient.New(holder, client),
 	})
 	routes.RegisterPage(router)
@@ -57,20 +57,48 @@ func main() {
 // moment at startup).
 var errNoHost = errors.New("silo host not connected yet")
 
+// stateHost is the part of Silo's host client that hostState uses.
+// *runtimehost.Client implements it; tests use a fake.
+type stateHost interface {
+	ReadInstanceStateVersion(ctx context.Context, key string) (runtimehost.VersionedState, error)
+	ReadInstanceState(ctx context.Context, key string) ([]byte, bool, error)
+	WriteInstanceStateIf(ctx context.Context, key string, value []byte, expectedVersion int64) (int64, error)
+	WriteInstanceState(ctx context.Context, key string, value []byte) error
+}
+
+// siloHost returns Silo's host client, or nil before Silo has connected it.
+func siloHost() stateHost {
+	if c := sdkruntime.Host(); c != nil {
+		return c
+	}
+	return nil
+}
+
+// unversioned is the version hostState reports for a saved value on an
+// older Silo that keeps no versions. The profile store reads version 0 as
+// "no value", so a found value must report a version other than 0.
+const unversioned = 1
+
 // hostState is Silo's instance state as the profile store sees it: read and
 // conditional write of one key, nothing else of the host client. On an older
-// Silo that keeps no versions, writes fall back to last-write-wins.
-type hostState struct{}
+// Silo that keeps no versions, reads report version 1 for a saved value and
+// writes ignore the expected version, so the last write wins.
+type hostState struct {
+	host func() stateHost
+}
 
-func (hostState) Read(ctx context.Context, key string) ([]byte, int64, error) {
-	h := sdkruntime.Host()
+func (s hostState) Read(ctx context.Context, key string) ([]byte, int64, error) {
+	h := s.host()
 	if h == nil {
 		return nil, 0, errNoHost
 	}
 	st, err := h.ReadInstanceStateVersion(ctx, key)
 	if errors.Is(err, runtimehost.ErrInstanceStateUnversioned) {
-		value, _, err := h.ReadInstanceState(ctx, key)
-		return value, 0, err
+		value, found, err := h.ReadInstanceState(ctx, key)
+		if err != nil || !found {
+			return nil, 0, err
+		}
+		return value, unversioned, nil
 	}
 	if err != nil {
 		return nil, 0, err
@@ -78,15 +106,15 @@ func (hostState) Read(ctx context.Context, key string) ([]byte, int64, error) {
 	return st.Value, st.Version, nil
 }
 
-func (hostState) Write(ctx context.Context, key string, value []byte, expectedVersion int64) (int64, error) {
-	h := sdkruntime.Host()
+func (s hostState) Write(ctx context.Context, key string, value []byte, expectedVersion int64) (int64, error) {
+	h := s.host()
 	if h == nil {
 		return 0, errNoHost
 	}
 	version, err := h.WriteInstanceStateIf(ctx, key, value, expectedVersion)
 	switch {
 	case errors.Is(err, runtimehost.ErrInstanceStateUnversioned):
-		err = h.WriteInstanceState(ctx, key, value)
+		version, err = unversioned, h.WriteInstanceState(ctx, key, value)
 	case errors.Is(err, runtimehost.ErrInstanceStateConflict):
 		err = profilestore.ErrConflict
 	}
