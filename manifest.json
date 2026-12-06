@@ -27,6 +27,21 @@
       "description": "Cue's web routes."
     }
   ],
+  "http_routes": [
+    {
+      "id": "page",
+      "method": "GET",
+      "path": "/",
+      "access": "authenticated",
+      "navigable": true,
+      "navigation_label": "Cue",
+      "navigation_kind": "user"
+    },
+    { "id": "status", "method": "GET", "path": "/v1/status", "access": "authenticated" },
+    { "id": "ask-create", "method": "POST", "path": "/v1/asks", "access": "authenticated" },
+    { "id": "ask-read", "method": "GET", "path": "/v1/asks/*", "access": "authenticated" },
+    { "id": "ask-results", "method": "POST", "path": "/v1/asks/*", "access": "authenticated" }
+  ],
   "global_config_schema": [
     {
       "key": "settings",

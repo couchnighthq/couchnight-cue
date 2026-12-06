@@ -107,3 +107,34 @@ func TestManifestDeclaresSettings(t *testing.T) {
 		t.Fatalf("model entry has %d fields, want 1", len(model.GetAdminForm().GetFields()))
 	}
 }
+
+func TestManifestDeclaresRoutes(t *testing.T) {
+	m, err := manifest.Load(manifestJSON)
+	if err != nil {
+		t.Fatalf("manifest.Load: %v", err)
+	}
+	routes := map[string]*pluginv1.HttpRouteDescriptor{}
+	for _, r := range m.GetHttpRoutes() {
+		routes[r.GetMethod()+" "+r.GetPath()] = r
+	}
+	// Later changes add routes; these five must stay.
+	for _, key := range []string{"GET /", "GET /v1/status", "POST /v1/asks", "GET /v1/asks/*", "POST /v1/asks/*"} {
+		r := routes[key]
+		if r == nil {
+			t.Fatalf("manifest has no route %q", key)
+		}
+		if r.GetAccess() != "authenticated" {
+			t.Fatalf("%s access = %q, want authenticated", key, r.GetAccess())
+		}
+		if r.GetId() == "" {
+			t.Fatalf("%s has no id", key)
+		}
+		if key != "GET /" && r.GetNavigable() {
+			t.Fatalf("%s is navigable; only the user page is", key)
+		}
+	}
+	page := routes["GET /"]
+	if !page.GetNavigable() || page.GetNavigationKind() != "user" || page.GetNavigationLabel() != "Cue" {
+		t.Fatalf("GET / = %v, want a navigable user page labelled Cue", page)
+	}
+}
