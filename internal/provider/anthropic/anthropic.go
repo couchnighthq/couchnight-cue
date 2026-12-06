@@ -62,9 +62,11 @@ func (a *Adapter) ready() error {
 	return nil
 }
 
-// options are the library options for every call. WithoutEnvironmentDefaults
-// keeps the library from reading ANTHROPIC_* environment variables or
-// credential files, so only the saved address and key are used.
+// options are the library options for every call. The services are built
+// without the library's NewClient, which reads ANTHROPIC_* environment
+// variables and credential files; WithoutEnvironmentDefaults keeps them out
+// too if a later change builds a client. Only the saved address and key are
+// used (TestCloudAdaptersIgnoreSDKEnvironment).
 func (a *Adapter) options() []option.RequestOption {
 	return []option.RequestOption{
 		option.WithoutEnvironmentDefaults(),
