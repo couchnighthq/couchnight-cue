@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
-	"strings"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 
@@ -68,15 +66,7 @@ func (a *Handler) listModels(ctx context.Context) OptionsResponse {
 		return out
 	}
 
-	ids := make([]string, 0, len(listed))
-	for _, m := range listed {
-		id := strings.TrimSpace(m.ID)
-		if id != "" && isChatModel(id) {
-			ids = append(ids, id)
-		}
-	}
-	slices.Sort(ids)
-	for _, id := range slices.Compact(ids) {
+	for _, id := range provider.ChatModelIDs(listed) {
 		out.Options = append(out.Options, Option{Value: id, Label: id})
 	}
 	out.Success = true
@@ -104,22 +94,4 @@ func listFailure(ctx context.Context, err error) string {
 	default:
 		return msgListBroken
 	}
-}
-
-// isChatModel reports whether a model id names a chat model, by the name
-// rule Silo uses for providers whose list does not say (silo-server
-// internal/ai/llm/models.go:147-165). Embedding, speech, image and safety
-// models are not chat models.
-func isChatModel(id string) bool {
-	name := strings.ToLower(id)
-	for _, part := range []string{
-		"embed", "minilm", "bge-", "e5-", "nomic", // embedding models
-		"whisper", "transcribe", // speech to text
-		"tts", "dall-e", "image", "moderation", "realtime", "sora", "audio", "rerank", "guard", // other kinds
-	} {
-		if strings.Contains(name, part) {
-			return false
-		}
-	}
-	return true
 }

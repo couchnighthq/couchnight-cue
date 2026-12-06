@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 
@@ -46,6 +47,40 @@ var (
 
 // Model is one model the provider offers.
 type Model struct{ ID string }
+
+// ChatModelIDs returns the ids of the chat models in ms: trimmed, without
+// blanks and without models that are not chat models, sorted and without
+// repeats. It never returns nil. Cue's model list route and the
+// configuration check's "model not found" message both use it.
+func ChatModelIDs(ms []Model) []string {
+	ids := make([]string, 0, len(ms))
+	for _, m := range ms {
+		id := strings.TrimSpace(m.ID)
+		if id != "" && isChatModel(id) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// isChatModel reports whether a model id names a chat model, by the name
+// rule Silo uses for providers whose list does not say (silo-server
+// internal/ai/llm/models.go:147-165). Embedding, speech, image and safety
+// models are not chat models.
+func isChatModel(id string) bool {
+	name := strings.ToLower(id)
+	for _, part := range []string{
+		"embed", "minilm", "bge-", "e5-", "nomic", // embedding models
+		"whisper", "transcribe", // speech to text
+		"tts", "dall-e", "image", "moderation", "realtime", "sora", "audio", "rerank", "guard", // other kinds
+	} {
+		if strings.Contains(name, part) {
+			return false
+		}
+	}
+	return true
+}
 
 // Tool is a function the model may call. Parameters is a JSON Schema object.
 type Tool struct {
