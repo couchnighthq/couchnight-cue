@@ -3,6 +3,7 @@ package ask
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -228,7 +229,7 @@ func TestCloudPrivateSkipsHistorySteps(t *testing.T) {
 }
 
 func fmtStep(round int, name string) string {
-	return "r" + string(rune('0'+round)) + "-" + name
+	return fmt.Sprintf("r%d-%s", round, name)
 }
 
 func TestCloudPrivateOffAsksHistorySteps(t *testing.T) {
@@ -246,7 +247,9 @@ func TestCloudPrivateOffAsksHistorySteps(t *testing.T) {
 func TestCandidateLabelsMapBackToItems(t *testing.T) {
 	m := &recordingModel{
 		understand: Understanding{Filters: Filters{Query: "funny"}},
-		pick:       func([]Candidate) PickResult { return PickResult{Picks: []Pick{{ItemID: "c2", Reason: "The second one."}}} },
+		pick: func([]Candidate) PickResult {
+			return PickResult{Picks: []Pick{{ItemID: "c2", Reason: "The second one."}}}
+		},
 	}
 	h := privateHarness(t, "groq", true, m)
 	v := askThrough(t, h, []Item{detailed("1", "Paddington"), detailed("2", "Hot Fuzz"), detailed("3", "Clue")}, nil)
