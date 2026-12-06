@@ -237,3 +237,33 @@ func TestFailedStepIsSkipped(t *testing.T) {
 		t.Fatalf("answer = %+v, want failed", v)
 	}
 }
+
+// stuckState is an instance state whose every call waits until its caller
+// gives up.
+type stuckState struct{}
+
+func (stuckState) Read(ctx context.Context, _ string) ([]byte, int64, error) {
+	<-ctx.Done()
+	return nil, 0, ctx.Err()
+}
+
+func (stuckState) Write(ctx context.Context, _ string, _ []byte, _ int64) (int64, error) {
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+func TestStuckProfileReadDoesNotHoldTheAsk(t *testing.T) {
+	h := newOpen(t, &fakeModel{understand: understandAs(Filters{Query: "fun"})})
+	h.asker.Profiles = profilestore.New(stuckState{})
+	h.asker.ProfileTimeout = 50 * time.Millisecond
+	id := h.start("something fun")
+	start := time.Now()
+	v := h.post(id, map[string][]Item{"something fun": {movie("1", 90)}}, nil)
+	if v.Status != StatusNeedsSteps || v.Round != 2 {
+		t.Fatalf("after a stuck profile read: %+v, want round 2", v)
+	}
+	v = h.post(id, map[string][]Item{"fun": {movie("2", 90)}}, nil)
+	if v.Status != StatusDone || time.Since(start) > 2*time.Second {
+		t.Fatalf("answer = %+v after %v, want done within the profile time limits", v, time.Since(start))
+	}
+}
