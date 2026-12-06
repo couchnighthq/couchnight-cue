@@ -107,3 +107,49 @@ func TestManifestDeclaresSettings(t *testing.T) {
 		t.Fatalf("model entry has %d fields, want 1", len(model.GetAdminForm().GetFields()))
 	}
 }
+
+func TestManifestDeclaresModelEntryAndAdminRoutes(t *testing.T) {
+	m, err := manifest.Load(manifestJSON)
+	if err != nil {
+		t.Fatalf("manifest.Load: %v", err)
+	}
+	if err := manifest.Validate(m); err != nil {
+		t.Fatalf("manifest.Validate: %v", err)
+	}
+
+	var model, main *pluginv1.ConfigSchema
+	for _, s := range m.GetGlobalConfigSchema() {
+		switch s.GetKey() {
+		case settings.ModelEntryKey:
+			model = s
+		case settings.EntryKey:
+			main = s
+		}
+	}
+	if model == nil || model.GetRequired() {
+		t.Fatalf("model entry = %v, want an entry with required false", model)
+	}
+	if main == nil || field(t, main, "model") != nil {
+		t.Fatal("the settings entry is missing or still has a model field")
+	}
+
+	type route struct {
+		id, method, path, access string
+		navigable                bool
+		kind, label              string
+	}
+	want := []route{
+		{"admin-models", "GET", "/v1/admin/models", "admin", false, "", ""},
+		{"admin-model", "PUT", "/v1/admin/model", "admin", false, "", ""},
+		{"admin-model-page", "GET", "/admin/model/", "admin", true, "admin", "Cue model"},
+	}
+	got := map[string]route{}
+	for _, r := range m.GetHttpRoutes() {
+		got[r.GetId()] = route{r.GetId(), r.GetMethod(), r.GetPath(), r.GetAccess(), r.GetNavigable(), r.GetNavigationKind(), r.GetNavigationLabel()}
+	}
+	for _, w := range want {
+		if got[w.id] != w {
+			t.Fatalf("route %q = %+v, want %+v", w.id, got[w.id], w)
+		}
+	}
+}
