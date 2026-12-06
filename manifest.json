@@ -1,0 +1,108 @@
+{
+  "plugin_id": "couchnight.cue",
+  "version": "0.1.0",
+  "checksum": "__CHECKSUM__",
+  "silo_api_version": "v1",
+  "supported_platforms": [
+    { "os": "linux", "arch": "amd64" }
+  ],
+  "category": "CouchNight",
+  "presentation": {
+    "display_name": "Cue",
+    "summary": "CouchNight's assistant: ask for something to watch in plain words.",
+    "description_markdown": "Cue is CouchNight's assistant. It uses a language model from a provider you choose (Ollama today) to answer requests such as \"something short and funny\" from your own libraries.",
+    "setup_markdown": "1. Fill in the provider address, and an API key if your provider needs one.\n2. Set the model (default `gemma4:26b`).\n3. Press Test connection. Cue checks that the address answers, the key is accepted, the model is installed, and the model can call tools.",
+    "source_url": "https://github.com/couchnighthq/couchnight-cue",
+    "publisher_name": "CouchNight",
+    "license_spdx": "NOASSERTION"
+  },
+  "metadata": {
+    "configuration_check": true
+  },
+  "capabilities": [
+    {
+      "type": "http_routes.v1",
+      "id": "cue",
+      "display_name": "Cue",
+      "description": "Cue's web routes."
+    }
+  ],
+  "global_config_schema": [
+    {
+      "key": "settings",
+      "title": "Provider",
+      "description": "The model provider Cue uses, and how Cue talks.",
+      "required": true,
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"provider\":{\"type\":\"string\",\"enum\":[\"ollama\"]},\"address\":{\"type\":\"string\"},\"api_key\":{\"type\":\"string\"},\"cloud_private\":{\"type\":\"boolean\"},\"chattiness\":{\"type\":\"string\",\"enum\":[\"brief\",\"normal\",\"chatty\"]}}}",
+      "admin_form": {
+        "fields": [
+          {
+            "key": "provider",
+            "label": "Provider",
+            "description": "The kind of server that runs the model.",
+            "control": "ADMIN_FORM_CONTROL_SELECT",
+            "required": true,
+            "default_value": "ollama",
+            "options": [
+              { "value": "ollama", "label": "Ollama" }
+            ]
+          },
+          {
+            "key": "address",
+            "label": "Address",
+            "description": "The provider's base URL, for example http://192.168.1.224:11434.",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "placeholder": "http://192.168.1.224:11434",
+            "required": true,
+            "default_value": "http://192.168.1.224:11434"
+          },
+          {
+            "key": "api_key",
+            "label": "API key",
+            "description": "Leave empty when the provider needs no key. Cue sends it only to the address above.",
+            "control": "ADMIN_FORM_CONTROL_PASSWORD",
+            "secret": true
+          },
+          {
+            "key": "cloud_private",
+            "label": "Cloud privacy",
+            "description": "With a cloud provider, ask it not to keep or train on Cue's requests.",
+            "control": "ADMIN_FORM_CONTROL_SWITCH",
+            "default_value": true
+          },
+          {
+            "key": "chattiness",
+            "label": "Chattiness",
+            "description": "How much Cue says. Brief is one short line per card and a one-sentence reply.",
+            "control": "ADMIN_FORM_CONTROL_SELECT",
+            "default_value": "normal",
+            "options": [
+              { "value": "brief", "label": "Brief" },
+              { "value": "normal", "label": "Normal" },
+              { "value": "chatty", "label": "Chatty" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "key": "model",
+      "title": "Model",
+      "description": "The model Cue asks the provider to run. Leave it unsaved to use gemma4:26b.",
+      "required": false,
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"model\":{\"type\":\"string\"}}}",
+      "admin_form": {
+        "fields": [
+          {
+            "key": "model",
+            "label": "Model",
+            "description": "The model id as the provider lists it, for example gemma4:26b.",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "placeholder": "gemma4:26b",
+            "default_value": "gemma4:26b"
+          }
+        ]
+      }
+    }
+  ]
+}
