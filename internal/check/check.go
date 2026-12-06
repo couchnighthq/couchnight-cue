@@ -2,7 +2,10 @@
 // tell the owner whether Cue can use the model provider in its settings.
 //
 //  1. address:   the provider answers at the address.
-//  2. api_key:   the provider accepts the API key (or needs none).
+//  2. api_key:   the provider accepts the API key (or needs none). A cloud
+//     provider that needs a key and has none fails here without a keyed
+//     request; refused keys, missing payment, rate limits and redirects
+//     each get their own message.
 //  3. model:     the model is in the provider's model list.
 //  4. tool_call: the model answers a test request by calling a tool, which
 //     Cue needs for everything it does.
@@ -66,6 +69,12 @@ const (
 	MsgToolCallFailed   = "the test tool call failed"
 	MsgModelListBroken  = "the model list could not be read"
 	MsgBadAddress       = "address is not an http or https URL"
+	MsgKeyMissingCloud  = "missing, this provider needs one"
+	MsgNoAccess         = "the provider denied access, check the key's permissions"
+	MsgPayment          = "the provider requires payment, check the account's balance"
+	MsgRateLimited      = "the provider is limiting requests, try again later"
+	MsgRedirected       = "the provider redirected the request, enter the address it redirects to"
+	MsgKeyNeedsHTTPS    = "Cue sends a cloud API key only to an https address"
 	testToolName        = "confirm_ready"
 	testToolDescription = "Confirms that the assistant is ready. Call it with status set to ready."
 )
@@ -136,8 +145,8 @@ func Run(ctx context.Context, s settings.Settings, client *http.Client) Report {
 			return fail(1, MsgUnreachableTime)
 		case errors.Is(err, provider.ErrKeyRefused) && s.APIKey == "":
 			return fail(1, MsgKeyMissing)
-		case errors.Is(err, provider.ErrKeyRefused):
-			return fail(1, MsgKeyRefused)
+		case providerFailure(err) != "":
+			return fail(1, providerFailure(err))
 		case errors.Is(err, provider.ErrUnreachable):
 			return fail(1, MsgUnreachable)
 		default:
@@ -177,8 +186,8 @@ func Run(ctx context.Context, s settings.Settings, client *http.Client) Report {
 		return fail(3, MsgLoading)
 	case errors.Is(err, provider.ErrNoTools):
 		return fail(3, MsgNoTools)
-	case errors.Is(err, provider.ErrKeyRefused):
-		return fail(3, MsgKeyRefused)
+	case providerFailure(err) != "":
+		return fail(3, providerFailure(err))
 	case errors.Is(err, provider.ErrUnreachable):
 		return fail(3, MsgUnreachable)
 	case err != nil:
@@ -191,6 +200,29 @@ func Run(ctx context.Context, s settings.Settings, client *http.Client) Report {
 		}
 	}
 	return fail(3, MsgNoTools)
+}
+
+// providerFailure words the key, account and redirect errors an adapter
+// returns, or gives "" for any other error. It uses Cue's own words, never
+// the provider's text, which can echo the key.
+func providerFailure(err error) string {
+	switch {
+	case errors.Is(err, provider.ErrKeyMissing):
+		return MsgKeyMissingCloud
+	case errors.Is(err, provider.ErrKeyRefused):
+		return MsgKeyRefused
+	case errors.Is(err, provider.ErrNoAccess):
+		return MsgNoAccess
+	case errors.Is(err, provider.ErrPayment):
+		return MsgPayment
+	case errors.Is(err, provider.ErrRateLimited):
+		return MsgRateLimited
+	case errors.Is(err, provider.ErrRedirected):
+		return MsgRedirected
+	case errors.Is(err, provider.ErrKeyNeedsHTTPS):
+		return MsgKeyNeedsHTTPS
+	}
+	return ""
 }
 
 // early words a failure of the address check.
