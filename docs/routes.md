@@ -29,6 +29,8 @@ All routes use Silo access `authenticated`: any signed-in account. Each has Silo
 | `POST /v1/asks` | a profile | `{text, conversation_id?}` | 202 `{"ask_id": "…"}` |
 | `GET /v1/asks/{ask_id}` | the profile that asked | none | 200, the ask (below) |
 | `POST /v1/asks/{ask_id}/results` | the profile that asked | `{round, results[]}` | 202 `{}`; the app goes back to polling |
+| `GET /v1/profile/settings` | a profile, for itself | none | 200 `{"chattiness": "brief" \| "normal" \| "chatty"}` |
+| `PUT /v1/profile/settings` | a profile, for itself | `{chattiness?}` | 200, the full settings after the change |
 
 `GET /` is the manifest's one navigable user route, labelled "Cue". Silo lists a plugin to signed-in profiles only when it has a user setting or such a route, so this page is what makes Silo list Cue in `listPluginSettings` and makes the web show a "Cue" sidebar link.
 
@@ -36,18 +38,29 @@ All routes use Silo access `authenticated`: any signed-in account. Each has Silo
 
 `GET /v1/asks/*` and `POST /v1/asks/*` are registered as prefixes. Cue splits the ask id and `/results` from the path itself and answers any other path below `/v1/asks`, such as `GET /v1/asks` or `/v1/asks/<id>/extra`, with the router's 404 `{"error":"not_found"}`.
 
+### Profile settings
+
+`/v1/profile/settings` holds how Cue talks to the calling profile, saved in that profile's entry `profile/<account id>/<profile id>`. Cue takes the account and profile only from Silo's headers, so a profile reads and changes only its own settings.
+
+- `GET` always answers every field. A field the profile never saved, or a stored value Cue does not know, reads as its default: `chattiness` is `normal`. `GET` writes nothing.
+- `PUT` changes only the fields it names and answers the full settings. `chattiness` must be exactly `brief`, `normal` or `chatty`. A body of `{}` or `{"chattiness": null}` changes nothing, writes nothing and answers the current settings.
+- A change applies from the profile's next ask. An ask already thinking keeps the level it read.
+- Later behavior settings, such as personality and look, join as more optional fields of the same object.
+
 ### Errors
 
 A Contract error is a JSON body `{"error":"<code>"}`:
 
 | Status | Code | When |
 |---|---|---|
+| 400 | `bad_body` | `PUT /v1/profile/settings`: the body is empty, not JSON, not one object, has data after the object, or names a field Cue does not know. |
+| 400 | `bad_chattiness` | `PUT /v1/profile/settings`: `chattiness` is not exactly `brief`, `normal` or `chatty`, including `"Brief"`, `""` or a number. |
 | 403 | `no_profile` | Silo verified no profile for the request (no `X-Silo-Profile-Id`). Cue answers this before reading the body. |
 | 404 | `ask_expired` | The ask id is unknown, more than 10 minutes old, dropped, or belongs to another account or profile. |
 | 409 | `wrong_round` | The results are not for the ask's open round, including results posted twice or for an ask that already ended. |
 | 503 | `provider_unavailable` | Reserved; unused so far. When the model is down, Cue still answers (see below). |
 
-A malformed body, empty text or text over 500 characters gets 400 with `{"message":"…"}` and no error code. The apps show their general error text for any answer without a Contract code.
+On the ask routes, a malformed body, empty text or text over 500 characters gets 400 with `{"message":"…"}` and no error code. When Cue cannot read or save a profile's settings (Silo's store is down, its key limit is reached, or three writes in a row conflict), the profile settings routes answer 503 with `{"message":"…"}` and no error code, and nothing is saved. The apps show their general error text for any answer without a Contract code.
 
 ### An ask
 
@@ -107,7 +120,7 @@ An ask whose word search finds no exact title goes to the model. Cue's rules dec
 3. When round 2 finds the named title by its exact name, round 3 asks for `similar` with its `item_id`. An open ask therefore takes 2 or 3 rounds.
 4. Cue merges the candidates in the order similar, search, watch tonight, for you; drops items without `item_id`, repeats and the named title itself; applies the hard filters; and keeps 50. The hard filters are the runtime limits (a title with no runtime fails a set limit, which drops most series) and the genres to avoid, matched case-insensitively. Avoiding a movie genre also avoids TMDB's TV genre that holds it: "Science Fiction" also drops "Sci-Fi & Fantasy".
 5. In the background the model picks titles. A pick becomes a card only when it names a candidate, is not a repeat and meets the hard filters. Fewer than 3 cards are topped up from the candidates in order; at most 6 are shown. The reply carries up to 3 `suggestions` for follow-up chips.
-6. Chattiness cuts each reason to 80, 160 or 280 characters and the reply to 1, 2 or 4 sentences (brief, normal, chatty).
+6. The profile's chattiness cuts each reason to 80, 160 or 280 characters and the reply to 1, 2 or 4 sentences (brief, normal, chatty). A profile whose entry cannot be read gets normal.
 
 Each model call has its own 30 second limit. When the model is unreachable, too slow or answers something Cue cannot read, Cue answers without chips:
 
