@@ -5,8 +5,9 @@
 // models, checks that the provider answers, and sends it one chat request.
 // Each adapter lives in its own subpackage (internal/provider/ollama) and
 // registers itself here by name from an init function. A new provider adds a
-// subpackage, one Register call in it, and one blank import where the
-// adapters are loaded (internal/check); nothing else changes.
+// subpackage, one Register call in it, and one blank import in
+// internal/provider/adapters; nothing else changes. Every package that calls
+// New imports internal/provider/adapters.
 //
 // Adapters live in subpackages and register themselves, rather than being
 // picked by a switch in New, because a subpackage imports this package for
@@ -19,7 +20,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 
@@ -109,18 +109,6 @@ func Register(name, displayName string, f Factory) {
 	mu.Lock()
 	defer mu.Unlock()
 	adapters[name] = registered{displayName: displayName, factory: f}
-}
-
-// Names returns the registered provider type names, sorted.
-func Names() []string {
-	mu.RLock()
-	defer mu.RUnlock()
-	out := make([]string, 0, len(adapters))
-	for n := range adapters {
-		out = append(out, n)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // DisplayName returns the owner-facing name of a provider, or the type name
