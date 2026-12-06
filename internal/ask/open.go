@@ -87,6 +87,7 @@ const (
 	phaseCandidate              // for_you, watch_tonight and searches
 	phaseSimilar                // similar titles of the named title
 	phaseFallback               // a follow-up's word search after understand failed
+	phaseRequest                // only the request steps, after understand failed
 )
 
 // openState is a job's open-path working state. It changes only under the
@@ -106,6 +107,11 @@ type openState struct {
 	remember  profilestore.Memory
 	forget    profilestore.Memory
 	notAGenre bool
+	// askedRequests means round 2 held the request steps (request.go);
+	// requestStatus and requestSearch are their results.
+	askedRequests bool
+	requestStatus Result
+	requestSearch Result
 }
 
 // Asker runs asks: exact titles and the open path. Routes call Start and
@@ -215,6 +221,19 @@ func keepAsked(steps []Step, results []Result) []Result {
 // store's lock and returns the background work to start, if any.
 func (a *Asker) take(j *Job, results []Result) func() {
 	o, id := j.owner, j.ID
+	// The request steps' results are kept apart: they are not library titles.
+	library := results[:0:0]
+	for _, r := range results {
+		switch r.StepID {
+		case stepRequestStatus:
+			j.open.requestStatus = r
+		case stepRequestSearch:
+			j.open.requestSearch = r
+		default:
+			library = append(library, r)
+		}
+	}
+	results = library
 	for _, r := range results {
 		if r.OK {
 			for _, it := range r.Items {
@@ -268,6 +287,9 @@ func (a *Asker) take(j *Job, results []Result) func() {
 				j.open.pool[SourceSimilar] = append(j.open.pool[SourceSimilar], r.Items...)
 			}
 		}
+	case phaseRequest:
+		j.status, j.steps = StatusThinking, nil
+		return func() { a.wordAnswer(o, id) }
 	}
 	j.status, j.steps = StatusThinking, nil
 	return func() { a.pick(o, id) }
@@ -361,7 +383,14 @@ func (a *Asker) understand(o Owner, id string) {
 	}
 	if err != nil {
 		if !v.open.followUp {
-			a.wordAnswer(o, id)
+			// A new ask still gets its Request cards: one round of only the
+			// request steps, then the word-search answer.
+			_ = a.Jobs.Advance(o, id, func(j *Job) error {
+				j.round++
+				j.steps = RequestSteps(cleanedAsk(j.text))
+				j.open.phase, j.open.askedRequests, j.status = phaseRequest, true, StatusNeedsSteps
+				return nil
+			})
 			return
 		}
 		_ = a.Jobs.Advance(o, id, func(j *Job) error {
@@ -414,12 +443,22 @@ func (a *Asker) understand(o Owner, id string) {
 		if f.ReferenceTitle != "" {
 			j.open.refStep = add("reference", KindSearchCatalog, "", map[string]any{"query": f.ReferenceTitle})
 		}
+		if !j.open.followUp {
+			j.steps = append(j.steps, RequestSteps(cleanedAsk(j.text))...)
+			j.open.askedRequests = true
+		}
 		j.status = StatusNeedsSteps
 		return nil
 	})
 }
 
 var errNoModel = errors.New("ask: no model")
+
+// cleanedAsk is the title an ask names, for the request search: the first
+// of round 1's searches, which drops quotes and a leading "play".
+func cleanedAsk(text string) string {
+	return SearchQueries(text)[0]
+}
 
 // mergeCandidates merges the pool in the order similar, search, watch
 // tonight, for you; drops items without item_id, repeats and the named
@@ -501,6 +540,7 @@ func (a *Asker) wordAnswer(o Owner, id string) {
 // finish saves the turn, the stated preferences and the seen genres in the
 // profile's entry, then ends the ask. A failed save still ends the ask.
 func (a *Asker) finish(o Owner, id string, v jobView, reply string, cards []Card, chips []string) {
+	reply, cards = withRequests(v.open, cleanedAsk(v.text), reply, cards)
 	if a.Profiles != nil {
 		filters, _ := json.Marshal(v.filters)
 		turn := profilestore.Turn{At: a.Profiles.Now(), Ask: v.text, Filters: filters, Reply: reply, Cards: []profilestore.CardRef{}}
