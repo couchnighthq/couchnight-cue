@@ -322,7 +322,8 @@ func TestFollowUpNarrowsAndSuggests(t *testing.T) {
 func TestStatedPreferenceAppliesToLaterAsk(t *testing.T) {
 	h := newHarness(t)
 	h.script(understandFunny, "h1")
-	h.askFunny(profileA, "I never want horror. What should I watch?", "")
+	first := h.askFunny(profileA, "I never want horror. What should I watch?", "")
+	h.chip(profileA, "Remember that", first)
 	r := h.askFunny(profileA, "something to watch tonight", "")
 	if got := ids(cardList(t, r)); slices.Contains(got, "h1") || len(got) == 0 {
 		t.Fatalf("cards = %v, want some and no horror", got)
@@ -353,6 +354,7 @@ func TestLocalGenreNameIsMatched(t *testing.T) {
 	if r.body["status"] != "done" || !offered {
 		t.Fatalf("answer = %s, offered Horreur = %v; want done with Horreur in the genre list", r.raw, offered)
 	}
+	h.chip(profileA, "Remember that", r)
 	r, _ = h.run(h.startAsk(profileA, map[string]any{"text": "un film ce soir"}), profileA, french)
 	if got := ids(cardList(t, r)); slices.Contains(got, "fr1") || !slices.Contains(got, "fr2") {
 		t.Fatalf("cards = %v, want fr2 and no Horreur title", got)
@@ -367,7 +369,7 @@ func TestLocalGenreNameIsMatched(t *testing.T) {
 func TestModelDownReturnsWordSearchCards(t *testing.T) {
 	h := newHarness(t)
 	h.script(understandFunny)
-	h.askFunny(profileA, "I never want horror", "")
+	h.chip(profileA, "Remember that", h.askFunny(profileA, "I never want horror", ""))
 	h.model.SetDown(true)
 
 	r := h.askFunny(profileA, funnyAsk, "")
@@ -456,5 +458,144 @@ func TestDegreeRemovesNoTitle(t *testing.T) {
 	r := h.askFunny(profileA, "something not too scary", "")
 	if got := ids(cardList(t, r)); !slices.Contains(got, "h1") {
 		t.Fatalf("cards = %v, want the horror title h1: a degree removes no title", got)
+	}
+}
+
+// chip sends a suggestion chip's text as an ask in after's conversation and
+// returns Cue's answer. A chip's answer is done at once, with no steps.
+func (h *harness) chip(who viewer, text string, after response) response {
+	h.t.Helper()
+	conv, _ := after.body["conversation_id"].(string)
+	r := h.poll(h.startAsk(who, map[string]any{"text": text, "conversation_id": conv}), who)
+	if r.body["status"] != "done" {
+		h.t.Fatalf("chip %q = %s, want done", text, r.raw)
+	}
+	return r
+}
+
+func suggestions(r response) []string {
+	var out []string
+	raw, _ := r.body["suggestions"].([]any)
+	for _, s := range raw {
+		out = append(out, s.(string))
+	}
+	return out
+}
+
+const (
+	neverHorror = "I never want horror. What should I watch?"
+	offerHorror = "Want me to remember that you never want Horror?"
+)
+
+// askNeverHorror runs who's "I never want horror" ask, checks that Cue
+// leaves out horror, saves nothing and asks whether to remember, and
+// returns the answer.
+func (h *harness) askNeverHorror(who viewer) response {
+	h.t.Helper()
+	r := h.askFunny(who, neverHorror, "")
+	if got := ids(cardList(h.t, r)); slices.Contains(got, "h1") || len(got) == 0 {
+		h.t.Fatalf("cards = %v, want some and no horror", got)
+	}
+	if reply, _ := r.body["reply"].(string); !strings.HasSuffix(reply, " "+offerHorror) {
+		h.t.Fatalf("reply = %q, want it to end with %q", reply, offerHorror)
+	}
+	if got := suggestions(r); !slices.Equal(got, []string{"Remember that", "Just this time"}) {
+		h.t.Fatalf("suggestions = %v, want Remember that and Just this time", got)
+	}
+	if m := h.savedEntry(who).Memory; len(m.AvoidGenres) != 0 {
+		h.t.Fatalf("memory = %+v, want nothing saved before Remember that", m)
+	}
+	return r
+}
+
+func TestLastingPreferenceWaitsForRememberChip(t *testing.T) {
+	h := newHarness(t)
+	h.script(understandFunny, "h1")
+	first := h.askNeverHorror(profileA)
+
+	before := len(h.model.Chats())
+	r := h.chip(profileA, "Remember that", first)
+	if r.body["reply"] != "Got it. I'll remember that you never want Horror." || r.body["conversation_id"] != first.body["conversation_id"] {
+		t.Fatalf("chip answer = %s, want the remember reply in the same chat", r.raw)
+	}
+	if len(h.model.Chats()) != before || len(cardList(t, r)) != 0 {
+		t.Fatalf("chip answer = %s after %d model calls, want no cards and no model call", r.raw, len(h.model.Chats())-before)
+	}
+	if m := h.savedEntry(profileA).Memory; !slices.Equal(m.AvoidGenres, []string{"Horror"}) {
+		t.Fatalf("memory = %+v, want Horror saved", m)
+	}
+	r = h.askFunny(profileA, "something to watch tonight", "")
+	if got := ids(cardList(t, r)); slices.Contains(got, "h1") || len(got) == 0 {
+		t.Fatalf("new conversation cards = %v, want some and no horror", got)
+	}
+}
+
+func TestJustThisTimeSavesNothing(t *testing.T) {
+	h := newHarness(t)
+	h.script(understandFunny, "h1")
+	first := h.askNeverHorror(profileA)
+
+	r := h.chip(profileA, "Just this time", first)
+	if r.body["reply"] != "Okay, only for this chat." || len(suggestions(r)) != 0 {
+		t.Fatalf("chip answer = %s, want the only-this-chat reply and no chips", r.raw)
+	}
+	if m := h.savedEntry(profileA).Memory; len(m.AvoidGenres) != 0 {
+		t.Fatalf("memory = %+v, want nothing saved", m)
+	}
+	r = h.askFunny(profileA, "Shorter", first.body["conversation_id"].(string))
+	if got := ids(cardList(t, r)); slices.Contains(got, "h1") || len(got) == 0 {
+		t.Fatalf("same chat cards = %v, want some and no horror", got)
+	}
+	r = h.askFunny(profileA, "something to watch tonight", "")
+	if got := ids(cardList(t, r)); !slices.Contains(got, "h1") {
+		t.Fatalf("new conversation cards = %v, want the horror title h1", got)
+	}
+}
+
+func TestDeclinedPreferenceNotOfferedAgain(t *testing.T) {
+	h := newHarness(t)
+	// The model reads the earlier "I never want horror" again on every
+	// follow-up and repeats it as a lasting preference.
+	h.script(func(askText string, u map[string]any) map[string]any {
+		f := understandFunny(askText, u)
+		f["remember_avoid_genres"] = []any{"Horror"}
+		return f
+	}, "h1")
+	first := h.askNeverHorror(profileA)
+	h.chip(profileA, "Just this time", first)
+
+	r := h.askFunny(profileA, "Shorter", first.body["conversation_id"].(string))
+	if reply, _ := r.body["reply"].(string); strings.Contains(reply, "remember") {
+		t.Fatalf("reply = %q, want no second offer", reply)
+	}
+	if got := suggestions(r); slices.Contains(got, "Remember that") || slices.Contains(got, "Just this time") {
+		t.Fatalf("suggestions = %v, want no offer chips", got)
+	}
+	if got := ids(cardList(t, r)); slices.Contains(got, "h1") {
+		t.Fatalf("cards = %v, want no horror in this chat", got)
+	}
+}
+
+func TestWantWithdrawsPendingAvoid(t *testing.T) {
+	h := newHarness(t)
+	h.script(func(askText string, u map[string]any) map[string]any {
+		f := understandFunny(askText, u)
+		if strings.Contains(askText, "a little scary") {
+			f["genres"] = []any{"Horror"}
+		}
+		return f
+	}, "h1")
+	first := h.askNeverHorror(profileA)
+
+	r := h.askFunny(profileA, "actually, something a little scary", first.body["conversation_id"].(string))
+	if got := ids(cardList(t, r)); !slices.Contains(got, "h1") {
+		t.Fatalf("cards = %v, want the horror title the ask wants", got)
+	}
+	r = h.chip(profileA, "Remember that", first)
+	if r.body["reply"] != "There's nothing waiting for an answer." {
+		t.Fatalf("chip answer = %s, want nothing waiting: the want withdrew the pending avoid", r.raw)
+	}
+	if m := h.savedEntry(profileA).Memory; len(m.AvoidGenres) != 0 {
+		t.Fatalf("memory = %+v, want no Horror saved", m)
 	}
 }

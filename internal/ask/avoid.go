@@ -3,6 +3,7 @@ package ask
 import (
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/couchnighthq/couchnight-cue/internal/profilestore"
 )
@@ -19,6 +20,14 @@ import (
 //
 // What the person asks now wins: a genre the ask wants is not avoided for
 // this ask, even when the profile remembers it as one to avoid.
+//
+// Cue asks before it remembers. A lasting statement ("I never want horror",
+// "I love heists") becomes a pending preference on the conversation
+// (Conversation.Pending): a pending avoid leaves titles out of this chat, and
+// a pending like guides the picks here. The reply asks whether to remember
+// it, with the chips "Remember that" and "Just this time". Cue saves it to
+// the profile's memory only after "Remember that". Cue offers each genre
+// once per chat.
 
 // Avoids is the hard list of genres to avoid for one ask, and the
 // remembered names the ask overrode.
@@ -72,8 +81,13 @@ type chatChange struct {
 	// later ask in the chat does not leave them out again.
 	wants []string
 	// forget is the lasting preferences the person withdrew ("horror is fine
-	// now"). They leave the memory and the chat's avoids at once.
+	// now"). They leave the memory, the pending ones and the chat's avoids
+	// at once.
 	forget profilestore.Memory
+	// offer is the lasting preferences this ask stated that Cue has not
+	// offered in this chat yet. They become pending, and the reply asks
+	// whether to remember them.
+	offer profilestore.Memory
 }
 
 // apply makes the change to e's memory and to c, the conversation of the ask
@@ -82,4 +96,123 @@ func (ch chatChange) apply(e *profilestore.Entry, c *profilestore.Conversation) 
 	e.Memory.Apply(profilestore.Memory{}, ch.forget)
 	c.Avoid = profilestore.AddNames(c.Avoid, ch.avoid)
 	c.Avoid = profilestore.RemoveNames(withoutWanted(c.Avoid, ch.wants), ch.forget.AvoidGenres)
+	p := &c.Pending
+	p.AvoidGenres = profilestore.AddNames(p.AvoidGenres, ch.offer.AvoidGenres)
+	p.AvoidGenres = profilestore.RemoveNames(withoutWanted(p.AvoidGenres, ch.wants), ch.forget.AvoidGenres)
+	p.Likes = profilestore.RemoveNames(profilestore.AddNames(p.Likes, ch.offer.Likes), ch.forget.Likes)
+}
+
+// Offerable returns the names in names that Cue may still offer to remember
+// in conversation c: those not already in mem, pending in c, or declined in
+// c with "Just this time". Case is ignored. c may be nil.
+func Offerable(names, mem profilestore.Memory, c *profilestore.Conversation) profilestore.Memory {
+	var pending, declined profilestore.Memory
+	if c != nil {
+		pending, declined = c.Pending, c.Declined
+	}
+	keep := func(list []string, skip ...[]string) []string {
+		var out []string
+		for _, n := range list {
+			if !slices.ContainsFunc(skip, func(s []string) bool { return containsFold(s, n) }) && !containsFold(out, n) {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	return profilestore.Memory{
+		AvoidGenres: keep(names.AvoidGenres, mem.AvoidGenres, pending.AvoidGenres, declined.AvoidGenres),
+		Likes:       keep(names.Likes, mem.Likes, pending.Likes, declined.Likes),
+	}
+}
+
+func isEmpty(m profilestore.Memory) bool { return len(m.AvoidGenres) == 0 && len(m.Likes) == 0 }
+
+// Chip is the text of a suggestion chip that answers Cue's question. The web
+// app sends a chip's text as an ordinary ask in the same conversation.
+type Chip string
+
+// Chips that answer Cue's question.
+const (
+	// ChipRemember saves the chat's pending preferences to the profile's
+	// memory.
+	ChipRemember Chip = "Remember that"
+	// ChipJustThisTime keeps the pending preferences for this chat only: Cue
+	// stops offering them here, and the chat's avoids stay.
+	ChipJustThisTime Chip = "Just this time"
+)
+
+// Fixed replies about remembering.
+const (
+	replyNothingWaiting = "There's nothing waiting for an answer."
+	replyNotSaved       = "I couldn't save that just now. Try again in a moment."
+	replyJustThisTime   = "Okay, only for this chat."
+)
+
+// ChipOf reports which chip text is. Case, repeated spaces and punctuation at
+// the end are ignored, so "remember that!" is ChipRemember.
+func ChipOf(text string) (Chip, bool) {
+	t := strings.TrimRightFunc(strings.Join(strings.Fields(text), " "), func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSpace(r) })
+	for _, c := range chips {
+		if strings.EqualFold(t, string(c)) {
+			return c, true
+		}
+	}
+	return "", false
+}
+
+var chips = []Chip{ChipRemember, ChipJustThisTime}
+
+// waiting reports whether conversation c holds something chip answers.
+func (chip Chip) waiting(c *profilestore.Conversation) bool {
+	return c != nil && !isEmpty(c.Pending)
+}
+
+// resolve answers chip in conversation c of e and returns Cue's reply. The
+// caller has checked that chip is waiting in c.
+func (chip Chip) resolve(e *profilestore.Entry, c *profilestore.Conversation) string {
+	reply := replyJustThisTime
+	if chip == ChipRemember {
+		reply = "Got it. I'll remember that " + preferenceClause(c.Pending) + "."
+		e.Memory.Apply(c.Pending, profilestore.Memory{})
+	} else {
+		c.Declined.AvoidGenres = profilestore.AddNames(c.Declined.AvoidGenres, c.Pending.AvoidGenres)
+		c.Declined.Likes = profilestore.AddNames(c.Declined.Likes, c.Pending.Likes)
+	}
+	c.Pending = profilestore.Memory{}
+	return reply
+}
+
+// chipsFor is the chips that answer what waits in c, in a fixed order.
+func chipsFor(c *profilestore.Conversation) []string {
+	if c == nil || isEmpty(c.Pending) {
+		return nil
+	}
+	return []string{string(ChipRemember), string(ChipJustThisTime)}
+}
+
+// offerSentence asks whether to remember m:
+// "Want me to remember that you never want Horror?"
+func offerSentence(m profilestore.Memory) string {
+	return "Want me to remember that " + preferenceClause(m) + "?"
+}
+
+// preferenceClause words m: "you never want Horror or Thriller and that you
+// like Comedy".
+func preferenceClause(m profilestore.Memory) string {
+	var parts []string
+	if len(m.AvoidGenres) > 0 {
+		parts = append(parts, "you never want "+joinNames(m.AvoidGenres, "or"))
+	}
+	if len(m.Likes) > 0 {
+		parts = append(parts, "you like "+joinNames(m.Likes, "and"))
+	}
+	return strings.Join(parts, " and that ")
+}
+
+// joinNames joins names as "A", "A or B" or "A, B or C".
+func joinNames(names []string, conj string) string {
+	if len(names) <= 1 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " " + conj + " " + names[len(names)-1]
 }

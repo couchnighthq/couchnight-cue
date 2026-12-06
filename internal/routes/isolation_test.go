@@ -4,17 +4,21 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/couchnighthq/couchnight-cue/internal/profilestore"
 )
 
 // The owner's rule: memory and conversations belong to one profile of one
 // account. These two tests each fail when the profile entry's key leaves
 // out one of the two ids.
 
-// firstProfileSaysNoHorror runs profile A's ask that saves "no horror" and
-// returns its conversation id.
+// firstProfileSaysNoHorror runs profile A's ask that states "I never want
+// horror", answers "Remember that" so Cue saves it, and returns the
+// conversation id.
 func firstProfileSaysNoHorror(h *harness) string {
 	h.t.Helper()
 	r := h.askFunny(profileA, "Honestly, I never want horror. Something funny?", "")
+	h.chip(profileA, "Remember that", r)
 	return r.body["conversation_id"].(string)
 }
 
@@ -63,5 +67,34 @@ func TestSameProfileIDOtherAccountGetsEmptyHistory(t *testing.T) {
 	r := h.askFunny(profileA, "something to watch tonight", "")
 	if got := ids(cardList(t, r)); slices.Contains(got, "h1") {
 		t.Fatalf("profile A's cards = %v, want no horror after account B's ask", got)
+	}
+}
+
+func TestPendingPreferenceStaysWithProfile(t *testing.T) {
+	h := newHarness(t)
+	h.script(understandFunny, "h1")
+	first := h.askNeverHorror(profileA)
+	conv := first.body["conversation_id"].(string)
+
+	for _, who := range []viewer{profileB, otherAccountA} {
+		before := len(h.model.Chats())
+		r := h.chip(who, "Remember that", first)
+		if r.body["reply"] != "There's nothing waiting for an answer." {
+			t.Fatalf("%+v: chip answer = %s, want nothing waiting", who, r.raw)
+		}
+		if got := r.body["conversation_id"]; got == conv || got == "" {
+			t.Fatalf("%+v: conversation_id = %v, want a new id, not profile A's %s", who, got, conv)
+		}
+		if len(h.model.Chats()) != before {
+			t.Fatalf("%+v: the chip reached the model", who)
+		}
+		if raw := h.state.Value(profilestore.Key(who.userID, who.profileID)); len(raw) != 0 {
+			t.Fatalf("%+v: entry = %s, want none written", who, raw)
+		}
+	}
+	e := h.savedEntry(profileA)
+	c := e.Conversation(conv)
+	if len(e.Memory.AvoidGenres) != 0 || c == nil || !slices.Equal(c.Pending.AvoidGenres, []string{"Horror"}) {
+		t.Fatalf("profile A memory = %+v, conversation = %+v; want Horror still pending and unsaved", e.Memory, c)
 	}
 }

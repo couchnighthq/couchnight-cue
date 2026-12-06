@@ -13,26 +13,40 @@ import (
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
 )
 
-// fakeModel answers Understand and Pick from the test's functions.
+// fakeModel answers Understand and Pick from the test's functions, and
+// counts the calls.
 type fakeModel struct {
 	mu         sync.Mutex
 	understand func(ask string, mem profilestore.Memory, genres []string) (Understanding, error)
 	pick       func(ctx context.Context, c []Candidate) (PickResult, error)
 	gotGenres  []string
+	gotFilters Filters // the filters of the last Pick call
+	calls      int
 }
 
 func (m *fakeModel) Understand(_ context.Context, ask string, _ []profilestore.Turn, mem profilestore.Memory, genres []string, _ settings.Chattiness) (Understanding, error) {
 	m.mu.Lock()
 	m.gotGenres = genres
+	m.calls++
 	m.mu.Unlock()
 	return m.understand(ask, mem, genres)
 }
 
-func (m *fakeModel) Pick(ctx context.Context, _ string, _ Filters, c []Candidate, _ settings.Chattiness) (PickResult, error) {
+func (m *fakeModel) Pick(ctx context.Context, _ string, f Filters, c []Candidate, _ settings.Chattiness) (PickResult, error) {
+	m.mu.Lock()
+	m.gotFilters = f
+	m.calls++
+	m.mu.Unlock()
 	if m.pick == nil {
 		return PickResult{}, errors.New("no pick")
 	}
 	return m.pick(ctx, c)
+}
+
+func (m *fakeModel) callCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.calls
 }
 
 type openHarness struct {
@@ -122,31 +136,149 @@ func TestJobKeepsSearchText(t *testing.T) {
 	}
 }
 
+// seedChat saves conversation c and memory mem as the profile's entry, as
+// earlier asks would have.
+func (h *openHarness) seedChat(c profilestore.Conversation, mem profilestore.Memory) {
+	h.t.Helper()
+	c.UpdatedAt = time.Now()
+	c.Turns = []profilestore.Turn{{At: c.UpdatedAt, Ask: "earlier ask", Reply: "Earlier reply.", Cards: []profilestore.CardRef{}}}
+	err := h.asker.Profiles.Update(context.Background(), h.o.UserID, h.o.ProfileID, func(e *profilestore.Entry) {
+		e.Memory = mem
+		e.Conversations = append(e.Conversations, c)
+	})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// startIn starts text in conversation conv.
+func (h *openHarness) startIn(text, conv string) string {
+	h.t.Helper()
+	job, err := h.asker.Start(context.Background(), h.o, text, conv)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return job.ID
+}
+
+// saved returns the profile's saved entry and conversation conv in it.
+func (h *openHarness) saved(conv string) (profilestore.Entry, *profilestore.Conversation) {
+	h.t.Helper()
+	e, err := h.asker.Profiles.Load(context.Background(), h.o.UserID, h.o.ProfileID)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return e, e.Conversation(conv)
+}
+
 func TestForgetRemovesPreference(t *testing.T) {
-	m := &fakeModel{}
+	m := &fakeModel{understand: func(string, profilestore.Memory, []string) (Understanding, error) {
+		return Understanding{Forget: profilestore.Memory{AvoidGenres: []string{"horror", "Thriller"}}}, nil
+	}}
 	h := newOpen(t, m)
+	// Horror is remembered; Thriller waits for "Remember that"; both are the
+	// chat's avoids.
+	h.seedChat(profilestore.Conversation{
+		ID: "c1", Avoid: []string{"Horror", "Thriller"},
+		Pending: profilestore.Memory{AvoidGenres: []string{"Thriller"}},
+	}, profilestore.Memory{AvoidGenres: []string{"Horror"}})
+
+	id := h.startIn("horror and thrillers are fine now", "c1")
+	v := h.post(id, nil, map[string][]Item{KindForYou: {movie("3", 90, "Horror"), movie("4", 90, "Thriller")}})
+	if cardIDs(v.Cards) != "3,4" {
+		t.Fatalf("cards = %+v, want the horror and thriller titles once forgotten", v.Cards)
+	}
+	e, c := h.saved("c1")
+	if len(e.Memory.AvoidGenres) != 0 || len(c.Pending.AvoidGenres) != 0 || len(c.Avoid) != 0 {
+		t.Fatalf("memory = %+v, pending = %+v, chat avoids = %v; want all empty", e.Memory, c.Pending, c.Avoid)
+	}
+}
+
+func TestChipWithNothingWaiting(t *testing.T) {
+	m := &fakeModel{understand: understandAs(Filters{Query: "funny"})}
+	h := newOpen(t, m)
+	h.seedChat(profilestore.Conversation{ID: "c1"}, profilestore.Memory{})
+	writes := h.state.Writes()
+	for _, tc := range []struct{ text, conv, want string }{
+		{"remember that!", "c1", "c1"},    // the profile's own chat keeps its id
+		{" Just this time. ", "c1", "c1"}, // case, spaces and end punctuation ignored
+		{"Remember that", "not-held", ""}, // a chat the profile does not hold: a new id
+		{"Remember that", "", ""},
+	} {
+		v := h.view(h.startIn(tc.text, tc.conv))
+		if v.Status != StatusDone || v.Reply != replyNothingWaiting || len(v.Cards) != 0 || len(v.Suggestions) != 0 {
+			t.Errorf("%q in %q = %+v, want done with %q and no cards or chips", tc.text, tc.conv, v, replyNothingWaiting)
+		}
+		if tc.want != "" && v.ConversationID != tc.want {
+			t.Errorf("%q in %q: conversation_id = %q, want %q", tc.text, tc.conv, v.ConversationID, tc.want)
+		}
+		if tc.want == "" && (v.ConversationID == "" || v.ConversationID == tc.conv) {
+			t.Errorf("%q in %q: conversation_id = %q, want a new id", tc.text, tc.conv, v.ConversationID)
+		}
+	}
+	if n := m.callCount(); n != 0 {
+		t.Fatalf("the model got %d calls, want none", n)
+	}
+	if n := h.state.Writes() - writes; n != 0 {
+		t.Fatalf("chips with nothing waiting wrote the entry %d times, want none", n)
+	}
+}
+
+// offerHorror runs a new ask whose reading states "I never want horror"
+// and returns its conversation id.
+func offerHorror(h *openHarness, m *fakeModel) string {
+	h.t.Helper()
 	m.understand = func(string, profilestore.Memory, []string) (Understanding, error) {
 		return Understanding{Remember: profilestore.Memory{AvoidGenres: []string{"Horror"}}}, nil
 	}
-	id := h.start("I never want horror")
-	h.post(id, map[string][]Item{"I never want horror": {movie("1", 90)}}, nil)
-	h.post(id, nil, map[string][]Item{KindForYou: {movie("2", 90)}})
+	id := h.missRound1("I never want horror")
+	v := h.post(id, nil, map[string][]Item{KindForYou: {movie("2", 90)}})
+	if !slices.Equal(v.Suggestions, []string{string(ChipRemember), string(ChipJustThisTime)}) {
+		h.t.Fatalf("answer = %+v, want the offer chips", v)
+	}
+	return v.ConversationID
+}
 
-	m.understand = func(_ string, mem profilestore.Memory, _ []string) (Understanding, error) {
-		if !slices.Contains(mem.AvoidGenres, "Horror") {
-			t.Errorf("memory = %+v, want Horror remembered", mem)
-		}
-		return Understanding{Forget: profilestore.Memory{AvoidGenres: []string{"horror"}}}, nil
+func TestRememberChipSaveFails(t *testing.T) {
+	m := &fakeModel{}
+	h := newOpen(t, m)
+	conv := offerHorror(h, m)
+	h.state.ForceConflicts(3)
+	v := h.view(h.startIn("Remember that", conv))
+	if v.Reply != replyNotSaved || v.ConversationID != conv {
+		t.Fatalf("answer = %+v, want %q in the same chat", v, replyNotSaved)
 	}
-	id = h.start("horror is fine now")
-	h.post(id, map[string][]Item{"horror is fine now": {movie("1", 90)}}, nil)
-	v := h.post(id, nil, map[string][]Item{KindForYou: {movie("3", 90, "Horror")}})
-	if len(v.Cards) != 1 || v.Cards[0].ItemID != "3" {
-		t.Fatalf("cards = %+v, want the horror title once forgotten", v.Cards)
+	if !slices.Equal(v.Suggestions, []string{string(ChipRemember), string(ChipJustThisTime)}) {
+		t.Fatalf("suggestions = %v, want the offer chips again", v.Suggestions)
 	}
-	e, _ := h.asker.Profiles.Load(context.Background(), 1, "p1")
-	if len(e.Memory.AvoidGenres) != 0 {
-		t.Fatalf("memory = %+v, want Horror forgotten", e.Memory)
+	e, c := h.saved(conv)
+	if len(e.Memory.AvoidGenres) != 0 || !slices.Equal(c.Pending.AvoidGenres, []string{"Horror"}) {
+		t.Fatalf("memory = %+v, pending = %+v; want nothing saved and Horror still pending", e.Memory, c.Pending)
+	}
+}
+
+func TestPendingLikeGuidesChat(t *testing.T) {
+	m := &fakeModel{understand: func(string, profilestore.Memory, []string) (Understanding, error) {
+		return Understanding{Remember: profilestore.Memory{Likes: []string{"Comedy"}}}, nil
+	}}
+	h := newOpen(t, m)
+	id := h.missRound1("I love comedies")
+	v := h.post(id, nil, map[string][]Item{KindForYou: {movie("2", 90)}})
+	if !strings.Contains(v.Reply, "Want me to remember that you like Comedy?") {
+		t.Fatalf("reply = %q, want the offer to remember Comedy", v.Reply)
+	}
+
+	m.understand = understandAs(Filters{Query: "something"})
+	id = h.startIn("something for tonight", v.ConversationID)
+	h.post(id, nil, map[string][]Item{KindForYou: {movie("3", 90)}})
+	m.mu.Lock()
+	got := m.gotFilters.Genres
+	m.mu.Unlock()
+	if !slices.Contains(got, "Comedy") {
+		t.Fatalf("the model's genres filter = %v, want the pending Comedy", got)
+	}
+	if e, _ := h.saved(v.ConversationID); len(e.Memory.Likes) != 0 {
+		t.Fatalf("memory = %+v, want the pending like not saved", e.Memory)
 	}
 }
 
