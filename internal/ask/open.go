@@ -644,7 +644,9 @@ func (a *Asker) finish(o Owner, id string, v jobView, reply string, cards []Card
 			asked += " " + offerSentence(offer)
 			askChips = append(askChips, string(ChipRemember), string(ChipJustThisTime))
 		}
-		if over := v.open.change.overridden; len(over) > 0 {
+		// Cue asks about a genre once per chat: a name already waiting for
+		// "Forget it" is not asked about again.
+		if over := profilestore.RemoveNames(v.open.change.overridden, v.open.conv.OfferForget); len(over) > 0 {
 			asked += " " + forgetSentence(over)
 			askChips = append(askChips, string(ChipForget))
 		}

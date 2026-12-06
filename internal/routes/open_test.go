@@ -637,8 +637,22 @@ func (h *harness) askScaryWithHorrorRemembered() response {
 func TestAskedGenreBeatsRememberedAvoid(t *testing.T) {
 	h := newHarness(t)
 	h.script(understandScary, "h1")
-	h.askScaryWithHorrorRemembered()
-	r := h.askFunny(profileA, "something to watch tonight", "")
+	scary := h.askScaryWithHorrorRemembered()
+
+	// A follow-up that still wants Horror gets horror cards but no second
+	// forget question: Cue asks about a genre once per chat.
+	r := h.askFunny(profileA, "shorter, still a little scary", scary.body["conversation_id"].(string))
+	if got := ids(cardList(t, r)); !slices.Contains(got, "h1") {
+		t.Fatalf("follow-up cards = %v, want the horror title the ask wants", got)
+	}
+	if reply, _ := r.body["reply"].(string); strings.Contains(reply, "forget") {
+		t.Fatalf("follow-up reply = %q, want no second forget question", reply)
+	}
+	if got := suggestions(r); slices.Contains(got, "Forget it") {
+		t.Fatalf("follow-up suggestions = %v, want the model's chips, not Forget it", got)
+	}
+
+	r = h.askFunny(profileA, "something to watch tonight", "")
 	if got := ids(cardList(t, r)); slices.Contains(got, "h1") {
 		t.Fatalf("next new chat cards = %v, want no horror: the override was for one ask", got)
 	}
