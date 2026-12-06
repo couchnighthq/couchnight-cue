@@ -45,7 +45,7 @@ A Contract error is a JSON body `{"error":"<code>"}`:
 | 403 | `no_profile` | Silo verified no profile for the request (no `X-Silo-Profile-Id`). Cue answers this before reading the body. |
 | 404 | `ask_expired` | The ask id is unknown, more than 10 minutes old, dropped, or belongs to another account or profile. |
 | 409 | `wrong_round` | The results are not for the ask's open round, including results posted twice or for an ask that already ended. |
-| 503 | `provider_unavailable` | Reserved for asks that need the model; unused so far. |
+| 503 | `provider_unavailable` | Reserved; unused so far. When the model is down, Cue still answers (see below). |
 
 A malformed body, empty text or text over 500 characters gets 400 with `{"message":"…"}` and no error code. The apps show their general error text for any answer without a Contract code.
 
@@ -63,9 +63,9 @@ A malformed body, empty text or text over 500 characters gets 400 with `{"messag
 }
 ```
 
-- `status` is `thinking`, `needs_steps`, `done` or `failed`. `thinking` is unused until the model writes answers.
+- `status` is `thinking`, `needs_steps`, `done` or `failed`. `thinking` means the model is working in the background; the app keeps polling.
 - `round` and `steps` appear only while the status is `needs_steps`. An ask has at most 3 rounds; an exact-title ask uses one.
-- `conversation_id` is new when the ask gave none, and the given one otherwise. Cue does not store conversations yet.
+- `conversation_id` is the given one when the asking account and profile hold that conversation, and a new one otherwise, including when the id belongs to another profile or account.
 - A `failed` ask carries its message in `reply`, not as an error code.
 - `cards` and `suggestions` are always lists, possibly empty.
 
@@ -82,7 +82,7 @@ A step is `{step_id, kind, params}`. The app runs it with its own signed-in Silo
 | `request_status` | `getRequestStatus` | `{may_request}` |
 | `search_request_media` | `searchRequestMedia` with `params.query` | `items[]` with `tmdb_id`, `media_type` and any active request's `state` |
 
-Cue asks only for `search_catalog` so far; later changes add the other kinds.
+Cue asks for `search_catalog`, `for_you`, `watch_tonight` and `similar` so far; a later change adds the request kinds.
 
 - A result is `{step_id, ok, items[]?, may_request?, error?}`. The app sends `ok: false` with `error: "unsupported_step"` for a kind it does not know, or `error: "silo_error"` when Silo failed.
 - An item is `{item_id?, tmdb_id?, media_type, title, year, runtime_minutes, rating, genres[], overview, poster_url, request_state?}`.
@@ -97,6 +97,34 @@ Cue asks only for `search_catalog` so far; later changes add the other kinds.
 4. A title matches when its letters and digits equal the searched text, case ignored: "spiderman" matches Spider-Man, "incredibles" does not match The Incredibles, and "amelie" does not match Amélie.
 5. Every match with an `item_id` becomes a Play card with the reason "Found in your library.", in Silo's order, without repeats, at most 6.
 6. With no match, the reply is `I couldn't find "<title>" in your library.`
+
+### How Cue answers an open ask
+
+An ask whose word search finds no exact title goes to the model. Cue's rules decide what the model may do: the model only proposes filters, picks from the results and words the reasons.
+
+1. The results route answers 202 at once and the ask shows `thinking`. In the background the model reads the ask, with the profile's remembered genres, into filters: search words, a named title ("like Arcane"), runtime limits, genres to avoid, and hints (genres, mood, years, who is watching).
+2. Round 2 asks for `search_catalog` with the model's search words (when it gave any), `for_you`, `watch_tonight`, and `search_catalog` for the named title.
+3. When round 2 finds the named title by its exact name, round 3 asks for `similar` with its `item_id`. An open ask therefore takes 2 or 3 rounds.
+4. Cue merges the candidates in the order similar, search, watch tonight, for you; drops items without `item_id`, repeats and the named title itself; applies the hard filters; and keeps 50. The hard filters are the runtime limits (a title with no runtime fails a set limit, which drops most series) and the genres to avoid, matched case-insensitively. Avoiding a movie genre also avoids TMDB's TV genre that holds it: "Science Fiction" also drops "Sci-Fi & Fantasy".
+5. In the background the model picks titles. A pick becomes a card only when it names a candidate, is not a repeat and meets the hard filters. Fewer than 3 cards are topped up from the candidates in order; at most 6 are shown. The reply carries up to 3 `suggestions` for follow-up chips.
+6. Chattiness cuts each reason to 80, 160 or 280 characters and the reply to 1, 2 or 4 sentences (brief, normal, chatty).
+
+Each model call has its own 30 second limit. When the model is unreachable, too slow or answers something Cue cannot read, Cue answers without chips:
+
+- When reading the ask failed, the cards are up to 6 word-search results, minus the profile's remembered genres to avoid, each with "Matches the words you typed."
+- When only picking failed, the cards are the first 6 checked candidates, each with the reason for its source: "Matches the words you typed.", "Similar to <title>.", "On your Watch Tonight list." or "Recommended for you."
+- When no candidate passes the filters, the ask ends with no cards and "Nothing in your library fits that right now."
+- When every candidate step fails, the ask ends `failed` with the retry reply.
+
+A follow-up (`conversation_id` of a conversation the profile holds) skips the word search: the ask starts `thinking`, and the model sees the conversation's recent turns. When the model fails, Cue asks one `search_catalog` round for the text and answers from it as above.
+
+### Profile memory
+
+Cue keeps one entry per account and profile in Silo's instance state, under `profile/<account id>/<profile id>`: lasting genre preferences, the genre names seen in that profile's results, and recent conversations (README, "Where Cue keeps its data"). Cue reads it only for the account and profile in Silo's headers.
+
+- Only lasting preferences ("I never want horror", "I love heists") are remembered, as genres to avoid and liked genres. A one-off ("not animated") narrows only that ask. The model forgets a preference when told the opposite.
+- The model may name genres only from Silo's genre names plus the names Cue has seen in this profile's results, so a library tagged "Horreur" can be matched. A preference that is not a genre ("no Adam Sandler") is not saved, and the reply says Cue can only remember genres.
+- Cue saves the turn before the ask ends. When saving fails, the ask still ends with its answer, and that turn is not saved.
 
 ## Ask jobs
 
