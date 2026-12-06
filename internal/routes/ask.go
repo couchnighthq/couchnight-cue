@@ -37,8 +37,9 @@ type AskDeps struct {
 	Model ask.Model
 }
 
-// RegisterAsk adds the status and ask routes to r: GET /v1/status,
-// POST /v1/asks, GET /v1/asks/* and POST /v1/asks/*. The two "/*" routes
+// RegisterAsk adds the status, ask and request outcome routes to r:
+// GET /v1/status, POST /v1/asks, GET /v1/asks/*, POST /v1/asks/* and
+// POST /v1/request-outcomes (outcomes.go). The two "/*" routes
 // split the ask id and "/results" from the path themselves and send any
 // other path to the router's 404.
 //
@@ -54,6 +55,7 @@ func RegisterAsk(r *Router, d AskDeps) {
 	r.Register("POST", asksPath, h.create)
 	r.Register("GET", asksPath+"/*", h.get)
 	r.Register("POST", asksPath+"/*", h.results)
+	r.Register("POST", requestOutcomesPath, (&outcomeHandler{profiles: d.Profiles}).handle)
 }
 
 type askHandlers struct {

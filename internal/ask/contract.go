@@ -69,6 +69,12 @@ type Item struct {
 	Overview       string   `json:"overview"`
 	PosterURL      string   `json:"poster_url"`
 	RequestState   string   `json:"request_state,omitempty"`
+	// Requestable and NotRequestableReason come from a search_request_media
+	// result: Silo says whether this profile may request the title now, and
+	// if not, why (quota_exceeded, blocked, requests_disabled or
+	// already_available). Nil means the app did not say.
+	Requestable          *bool  `json:"requestable,omitempty"`
+	NotRequestableReason string `json:"not_requestable_reason,omitempty"`
 }
 
 // Card is one title in Cue's answer.
