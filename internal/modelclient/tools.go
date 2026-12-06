@@ -43,15 +43,15 @@ func understandTool(genres []string) provider.Tool {
 				"reference_title":       map[string]any{"type": "string", "description": "A title the person named as an example (\"like Arcane\"), or empty."},
 				"runtime_min":           map[string]any{"type": "integer", "description": "Shortest runtime in minutes, or 0."},
 				"runtime_max":           map[string]any{"type": "integer", "description": "Longest runtime in minutes, or 0. \"Under two hours\" is 120."},
-				"avoid_genres":          genreList("Genres to leave out of this answer."),
-				"genres":                genreList("Genres the person wants now."),
-				"mood":                  map[string]any{"type": "string"},
+				"avoid_genres":          genreList("Genres the person said to leave out (\"no horror\", \"I never want horror\"). Only these remove titles. A degree such as \"not too scary\" removes nothing: put it in mood, not here."),
+				"genres":                genreList("Genres the person wants now, including a genre a wish names: \"something a little scary\" wants Horror."),
+				"mood":                  map[string]any{"type": "string", "description": "The feel the person wants, including degrees such as \"not too scary\" or \"something light\"."},
 				"year_from":             map[string]any{"type": "integer"},
 				"year_to":               map[string]any{"type": "integer"},
 				"audience":              map[string]any{"type": "string", "description": "Who is watching, if the person said."},
 				"remember_avoid_genres": genreList("Genres the person never wants, said as a lasting preference (\"I never want horror\"). Not one-off wishes."),
 				"remember_likes":        genreList("Genres the person always enjoys, said as a lasting preference."),
-				"forget_avoid_genres":   genreList("Remembered genres to avoid that the person now accepts."),
+				"forget_avoid_genres":   genreList("Genres to avoid, remembered or said earlier in this chat, that the person now accepts (\"actually, horror is fine\")."),
 				"forget_likes":          genreList("Remembered liked genres the person no longer wants."),
 				"not_a_genre":           map[string]any{"type": "boolean", "description": "True when the person stated a lasting preference that is not a genre, such as an actor."},
 			},
@@ -96,7 +96,8 @@ func (c *Client) Understand(ctx context.Context, text string, turns []profilesto
 	}
 	system := "You help a household pick something to watch from their own media library. " +
 		"Call the understand tool once with what the latest ask wants. A follow-up (\"shorter\", \"not animated\") narrows the earlier turns' filters: keep what still applies. " +
-		"Only lasting statements (\"I never want horror\", \"I love heists\") go in the remember fields. " + dataRule
+		"Only lasting statements (\"I never want horror\", \"I love heists\") go in the remember fields; a bare \"no horror\" is for this chat only. " +
+		"Only genres the person said to leave out go in avoid_genres; degrees and moods (\"not too scary\", \"something light\") go in mood. " + dataRule
 	user := quoted(map[string]any{
 		"ask":           text,
 		"earlier_turns": history,
