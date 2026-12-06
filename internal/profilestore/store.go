@@ -86,8 +86,8 @@ type Conversation struct {
 
 // Turn is one ask and Cue's answer.
 type Turn struct {
-	At    time.Time `json:"at"`
-	Ask   string    `json:"ask"`
+	At  time.Time `json:"at"`
+	Ask string    `json:"ask"`
 	// Filters is the ask's filters as the ask package wrote them. It stays raw
 	// JSON so this package does not depend on the ask package.
 	Filters json.RawMessage `json:"filters,omitempty"`
