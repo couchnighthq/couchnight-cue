@@ -19,6 +19,9 @@ func TestAskCodeHasNoSiloClient(t *testing.T) {
 		"net/http",
 		"net/rpc",
 		"google.golang.org/grpc",
+		// runtime.Host() and runtimedefault hand out the Silo host client.
+		"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/runtime",
+		"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/runtimedefault",
 		"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/runtimehost",
 		"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/httpclient",
 	}
