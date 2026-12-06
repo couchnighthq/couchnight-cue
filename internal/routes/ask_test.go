@@ -366,9 +366,11 @@ func TestConversationIDEcho(t *testing.T) {
 		t.Fatalf("new conversation ids %q and %q, want two different non-empty ids", idA, idB)
 	}
 
+	// A conversation_id the profile does not hold starts a new conversation
+	// with a new id (issue #4 decision 11).
 	given := h.do("GET", "/v1/asks/"+h.startAsk(profileA, map[string]any{"text": "Up", "conversation_id": "conv-123"}), profileA, nil)
-	if given.body["conversation_id"] != "conv-123" {
-		t.Fatalf("conversation_id = %v, want conv-123", given.body["conversation_id"])
+	if id, _ := given.body["conversation_id"].(string); id == "" || id == "conv-123" {
+		t.Fatalf("conversation_id = %v, want a new id", given.body["conversation_id"])
 	}
 }
 

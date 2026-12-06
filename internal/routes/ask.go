@@ -31,7 +31,7 @@ const asksPath = "/v1/asks"
 // X-Silo-User-Id and X-Silo-Profile-Id headers, and answers no_profile
 // before reading the body when Silo verified no profile.
 func RegisterAsk(r *Router, store *ask.Store, s *settings.Holder) {
-	h := &askHandlers{store: store, settings: s}
+	h := &askHandlers{store: store, settings: s, asker: &ask.Asker{Jobs: store, Settings: s}}
 	r.Register("GET", "/v1/status", h.status)
 	r.Register("POST", asksPath, h.create)
 	r.Register("GET", asksPath+"/*", h.get)
@@ -41,6 +41,7 @@ func RegisterAsk(r *Router, store *ask.Store, s *settings.Holder) {
 type askHandlers struct {
 	store    *ask.Store
 	settings *settings.Holder
+	asker    *ask.Asker
 }
 
 // owner returns who is asking, from Silo's headers only.
@@ -60,7 +61,7 @@ func (h *askHandlers) status(context.Context, *pluginv1.HandleHTTPRequest) *plug
 	return jsonResponse(200, map[string]bool{"provider_ready": ready})
 }
 
-func (h *askHandlers) create(_ context.Context, req *pluginv1.HandleHTTPRequest) *pluginv1.HandleHTTPResponse {
+func (h *askHandlers) create(ctx context.Context, req *pluginv1.HandleHTTPRequest) *pluginv1.HandleHTTPResponse {
 	o, ok := owner(req)
 	if !ok {
 		return errorResponse(403, codeNoProfile)
@@ -72,7 +73,7 @@ func (h *askHandlers) create(_ context.Context, req *pluginv1.HandleHTTPRequest)
 	if err := json.Unmarshal(req.GetBody(), &body); err != nil {
 		return badRequest("the body must be JSON with a text field")
 	}
-	job, err := h.store.Create(o, body.Text, body.ConversationID)
+	job, err := h.asker.Start(ctx, o, body.Text, body.ConversationID)
 	if err != nil {
 		return badRequest(err.Error())
 	}
@@ -125,7 +126,7 @@ func (h *askHandlers) results(_ context.Context, req *pluginv1.HandleHTTPRequest
 	if err := json.Unmarshal(req.GetBody(), &body); err != nil {
 		return badRequest("the body must be JSON with round and results")
 	}
-	if err := h.store.SubmitResults(o, id, body.Round, body.Results); err != nil {
+	if err := h.asker.SubmitResults(o, id, body.Round, body.Results); err != nil {
 		return storeError(err)
 	}
 	return jsonResponse(202, struct{}{})
