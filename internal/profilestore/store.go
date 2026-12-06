@@ -1,6 +1,7 @@
 // Package profilestore keeps what Cue remembers for one household profile:
 // its lasting preferences ("no horror"), the genre names Cue has seen in its
-// results, and its last few conversations.
+// results, its last few conversations, and its behavior settings (how much
+// Cue says to it), which the profile sets in the CouchNight app.
 //
 // Everything for one profile is one JSON entry in Silo's instance state (a
 // small encrypted key-value store Silo keeps for each plugin installation,
@@ -69,6 +70,9 @@ type Entry struct {
 	Memory        Memory         `json:"memory"`
 	SeenGenres    []string       `json:"seen_genres"`   // genre names seen in this profile's results, at most MaxSeenGenres
 	Conversations []Conversation `json:"conversations"` // oldest first
+	// Behavior is left out of the JSON until the profile saves a setting.
+	// Entries saved before it existed read as an empty Behavior.
+	Behavior Behavior `json:"behavior,omitzero"`
 }
 
 // Memory is the profile's lasting preferences, as genre names.
