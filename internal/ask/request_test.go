@@ -364,7 +364,7 @@ func TestChatAvoidFiltersRequestCards(t *testing.T) {
 }
 
 func TestRequestCardGenreRules(t *testing.T) {
-	exact := toRequest(1, missingTitle) // named, no genres
+	exact := withGenres(toRequest(1, missingTitle), "Horror") // named, with an avoided genre
 	noGenres := toRequest(2, "Unknown Genres")
 	comedy := withGenres(toRequest(3, "A Comedy"), "Comedy")
 	horror := withGenres(toRequest(4, "A Horror"), "horror")
@@ -377,7 +377,7 @@ func TestRequestCardGenreRules(t *testing.T) {
 		got = append(got, c.TMDBID)
 	}
 	if len(got) != 2 || got[0] != 1 || got[1] != 3 {
-		t.Fatalf("cards = %v, want the named title 1 and the comedy 3: no unknown genres, no horror, no Sci-Fi & Fantasy series", got)
+		t.Fatalf("cards = %v, want the named horror title 1 and the comedy 3: no unknown genres, no horror, no Sci-Fi & Fantasy series", got)
 	}
 
 	// With nothing to avoid, a title with unknown genres still gets a card.
