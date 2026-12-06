@@ -26,7 +26,9 @@ const (
 	replySearchFailed = "I couldn't search your library just now. Try again."
 )
 
-func replyNoMatch(title string) string { return fmt.Sprintf("I couldn't find %q in your library.", title) }
+func replyNoMatch(title string) string {
+	return fmt.Sprintf("I couldn't find %q in your library.", title)
+}
 
 func replyFound(title string, n int) string {
 	if n == 1 {

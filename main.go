@@ -7,9 +7,11 @@ package main
 import (
 	_ "embed"
 	"net/http"
+	"time"
 
 	sdkruntime "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/runtime"
 
+	"github.com/couchnighthq/couchnight-cue/internal/ask"
 	"github.com/couchnighthq/couchnight-cue/internal/check"
 	"github.com/couchnighthq/couchnight-cue/internal/routes"
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
@@ -25,6 +27,10 @@ func main() {
 	holder := &settings.Holder{}
 	client := &http.Client{}
 	router := &routes.Router{}
+	// The ask routes get no HTTP client: Cue answers asks only from the
+	// results the app posts, and never calls Silo.
+	routes.RegisterAsk(router, ask.NewStore(time.Now), holder)
+	routes.RegisterPage(router)
 
 	sdkruntime.ServeManifestWithOptions(manifestJSON, version,
 		sdkruntime.CapabilityServers{HttpRoutes: router},
