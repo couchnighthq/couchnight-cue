@@ -644,6 +644,32 @@ func TestAskedGenreBeatsRememberedAvoid(t *testing.T) {
 	}
 }
 
+func TestForgetChipKeepsChatAvoid(t *testing.T) {
+	h := newHarness(t)
+	h.script(func(askText string, u map[string]any) map[string]any {
+		f := understandScary(askText, u)
+		if strings.Contains(askText, "no horror") {
+			f["avoid_genres"] = []any{"Horror"}
+		}
+		return f
+	}, "h1")
+	scary := h.askScaryWithHorrorRemembered()
+	conv := scary.body["conversation_id"].(string)
+
+	// Later in the same chat the person says "no horror", then taps the
+	// older "Forget it". The memory forgets Horror; the chat keeps leaving
+	// it out.
+	h.askFunny(profileA, "no horror after all", conv)
+	h.chip(profileA, "Forget it", scary)
+	if m := h.savedEntry(profileA).Memory; len(m.AvoidGenres) != 0 {
+		t.Fatalf("memory = %+v, want Horror forgotten", m)
+	}
+	r := h.askFunny(profileA, "Shorter", conv)
+	if got := ids(cardList(t, r)); slices.Contains(got, "h1") || len(got) == 0 {
+		t.Fatalf("same chat cards = %v, want some and no horror: the chat said no horror", got)
+	}
+}
+
 func TestForgetChipRemovesAvoid(t *testing.T) {
 	h := newHarness(t)
 	h.script(understandScary, "h1")

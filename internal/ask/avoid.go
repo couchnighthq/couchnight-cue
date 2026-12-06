@@ -188,8 +188,9 @@ func (chip Chip) waiting(c *profilestore.Conversation) bool {
 func (chip Chip) resolve(e *profilestore.Entry, c *profilestore.Conversation) string {
 	if chip == ChipForget {
 		reply := "Done. I'll stop leaving out " + joinNames(c.OfferForget, "and") + "."
+		// Memory only: a genre still in c.Avoid came from a later "no
+		// horror" in this chat, since the ask that wanted it removed it.
 		e.Memory.Apply(profilestore.Memory{}, profilestore.Memory{AvoidGenres: c.OfferForget})
-		c.Avoid = profilestore.RemoveNames(c.Avoid, c.OfferForget)
 		c.OfferForget = nil
 		return reply
 	}
