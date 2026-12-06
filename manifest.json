@@ -40,7 +40,8 @@
     { "id": "status", "method": "GET", "path": "/v1/status", "access": "authenticated" },
     { "id": "ask-create", "method": "POST", "path": "/v1/asks", "access": "authenticated" },
     { "id": "ask-read", "method": "GET", "path": "/v1/asks/*", "access": "authenticated" },
-    { "id": "ask-results", "method": "POST", "path": "/v1/asks/*", "access": "authenticated" }
+    { "id": "ask-results", "method": "POST", "path": "/v1/asks/*", "access": "authenticated" },
+    { "id": "request-outcomes", "method": "POST", "path": "/v1/request-outcomes", "access": "authenticated" }
   ],
   "global_config_schema": [
     {
