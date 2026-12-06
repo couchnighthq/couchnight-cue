@@ -53,6 +53,18 @@ Test connection checks the values on the form, saved or not, in this order, and 
 
 Cue allows the check 17 seconds, under Silo's 20. A model that takes longer to load gets "model is loading, try again". When everything passes, Silo shows its own "Connection successful."; otherwise it shows one line from Cue, for example: "Address: passed. API key: not needed. Model: model gemma4:26x not found. Tool call: not run." Messages never contain the key or the address.
 
+## The model page
+
+An admin can pick Cue's model from a list instead of typing it. In Silo's admin menu choose **Cue model**. The page lists the chat models the provider reports, with the saved model selected; Cue leaves out embedding, speech and image models by the same name rule Silo uses. A saved model the provider does not list stays selected and is marked "not on the provider". When the provider lists no models, or does not answer within 8 seconds, the page shows a text field holding the saved model instead.
+
+**Save** stores the model in the Silo settings entry `model` and nothing else, so it never touches the API key or the address. Cue switches to the new model at once, then runs the four Test connection checks and shows each one. Silo stops any plugin route after 10 seconds, so Cue stops the checks at 8; a model the provider has not loaded yet often shows "model is loading, try again". Press **Check again** after a short wait.
+
+After you save the Provider panel on Silo's settings form, the running Cue can keep the old address and key for up to a minute, until Silo restarts it. In that minute the page lists models and runs checks against the old provider. Nothing saved is lost; press Check again after a minute.
+
+Do not put `model` in a Silo deployment document. Silo then keeps the document's value and still reports the page's save as a success, so Cue runs the picked model only until its next restart.
+
+The page's sign-in lasts five minutes and renews each time the page calls Cue. After a longer idle spell, Save says the sign-in ran out; open the page again from the admin menu.
+
 ## Where Cue keeps its data
 
 - **Settings** live in Silo's plugin settings (the form above), with `api_key` stored as a secret.
@@ -74,6 +86,6 @@ Later changes add to this layout and do not rename it.
 | `internal/provider/fakeollama` | a fake Ollama server for tests |
 | `internal/check` | the configuration check: `Run`, `Result`, `Report`, `Server` |
 | `internal/routes` | `Router`, which later changes register their web routes on |
-| `internal/admin` | the model routes and page (a later change) |
+| `internal/admin` | the model page and its two admin routes |
 
 Web routes are listed in [docs/routes.md](docs/routes.md).

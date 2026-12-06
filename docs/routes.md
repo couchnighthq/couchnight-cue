@@ -20,4 +20,10 @@ Profile ids repeat across accounts, so Cue keys anything per profile by account 
 
 ## Routes
 
-None yet.
+Silo answers 401 to a caller who is not signed in and 403 to a signed-in non-admin before an `admin` route reaches Cue. Cue also answers 403 `{"error":"admin_only"}` when `X-Silo-User-Role` is not `admin`.
+
+| Method and path | Access | What it does |
+|---|---|---|
+| `GET /v1/admin/models` | admin | Lists the saved provider's chat models within 8 seconds as `{"success", "message", "models": [{"id"}]}`, sorted, the shape Silo's own AI provider model list uses. A provider that lists none gives `success: true` and `models: []`. A failure gives `success: false` and Cue's own message, never the provider's text. |
+| `PUT /v1/admin/model` | admin | Body `{"model": "qwen3:32b"}`; the model is trimmed and must be 1 to 200 characters. Cue writes exactly `{"model": ...}` to the Silo settings entry `model`, switches its running model, runs the four configuration checks within 8 seconds and answers `{"model", "checks": [{"name", "passed", "message"}]}`. Sending the same model again only reruns the checks. Errors: 400 `bad_body`, `model_required` or `model_too_long`; 502 `save_failed` when Silo did not store the entry. |
+| `GET /admin/model/` | admin | The model page, listed in Silo's admin menu as "Cue model". `text/html; charset=utf-8`, `Cache-Control: no-store`. Its script sends `PUT` to the relative `../../v1/admin/model`. |
