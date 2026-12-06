@@ -503,14 +503,15 @@ func (a *Asker) understand(o Owner, id string) {
 	// The hard list: remembered, this chat's and this ask's avoids, minus
 	// what the ask wants. Liked genres, remembered or pending or kept with
 	// "Just this time", only guide the picks.
-	f.AvoidGenres, _ = Avoids(mem.AvoidGenres, chat, said, wants)
+	var overridden []string
+	f.AvoidGenres, overridden = Avoids(mem.AvoidGenres, chat, said, wants)
 	f.Genres = addNew(slices.Clone(wants), mem.Likes)
 	f.Genres = addNew(f.Genres, addNew(conv.Pending.Likes, offer.Likes))
 	f.Genres = addNew(f.Genres, conv.Declined.Likes)
 
 	_ = a.Jobs.Advance(o, id, func(j *Job) error {
 		j.Filters = f
-		j.open.change = chatChange{avoid: addNew(slices.Clone(said), offer.AvoidGenres), wants: wants, forget: forget, offer: offer}
+		j.open.change = chatChange{avoid: addNew(slices.Clone(said), offer.AvoidGenres), wants: wants, forget: forget, offer: offer, overridden: overridden}
 		j.open.notAGenre = u.NotAGenre || d1 || d2
 		j.round++
 		j.open.phase = phaseCandidate
@@ -630,15 +631,22 @@ func (a *Asker) wordAnswer(o Owner, id string) {
 // finish saves the turn, the chat's changes (avoid.go) and the seen genres
 // in the profile's entry, then ends the ask. When the ask stated a lasting
 // preference, the reply asks whether to remember it and the chips "Remember
-// that" and "Just this time" replace the model's. A failed save still ends
-// the ask, without the question, since nothing waits for an answer.
+// that" and "Just this time" replace the model's; when it overrode a
+// remembered avoid, the reply offers to forget it with "Forget it". A
+// failed save still ends the ask, without the questions, since nothing
+// waits for an answer.
 func (a *Asker) finish(o Owner, id string, v jobView, reply string, cards []Card, chips []string) {
 	reply, cards = withRequests(v.open, cleanedAsk(v.text), reply, cards, v.filters.AvoidGenres)
 	if a.Profiles != nil {
 		asked := reply
-		offer := v.open.change.offer
-		if !isEmpty(offer) {
-			asked = reply + " " + offerSentence(offer)
+		var askChips []string
+		if offer := v.open.change.offer; !isEmpty(offer) {
+			asked += " " + offerSentence(offer)
+			askChips = append(askChips, string(ChipRemember), string(ChipJustThisTime))
+		}
+		if over := v.open.change.overridden; len(over) > 0 {
+			asked += " " + forgetSentence(over)
+			askChips = append(askChips, string(ChipForget))
 		}
 		filters, _ := json.Marshal(v.filters)
 		turn := profilestore.Turn{At: a.Profiles.Now(), Ask: v.text, Filters: filters, Reply: asked, Cards: []profilestore.CardRef{}}
@@ -652,8 +660,8 @@ func (a *Asker) finish(o Owner, id string, v jobView, reply string, cards []Card
 			v.open.change.apply(e, e.Conversation(v.conv))
 		})
 		cancel()
-		if err == nil && !isEmpty(offer) {
-			reply, chips = asked, []string{string(ChipRemember), string(ChipJustThisTime)}
+		if err == nil && len(askChips) > 0 {
+			reply, chips = asked, askChips
 		}
 	}
 	if chips == nil {

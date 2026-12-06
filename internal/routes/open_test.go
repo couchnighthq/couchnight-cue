@@ -599,3 +599,64 @@ func TestWantWithdrawsPendingAvoid(t *testing.T) {
 		t.Fatalf("memory = %+v, want no Horror saved", m)
 	}
 }
+
+// understandScary reads "a little scary" as wanting Horror, and any other
+// ask as understandFunny does.
+func understandScary(askText string, u map[string]any) map[string]any {
+	f := understandFunny(askText, u)
+	if strings.Contains(askText, "a little scary") {
+		f["genres"] = []any{"Horror"}
+	}
+	return f
+}
+
+const offerForget = "You asked me to always leave out Horror. Want me to forget that?"
+
+// askScaryWithHorrorRemembered saves "never horror" for profile A, then asks
+// for something a little scary in a new chat and checks that the ask wins
+// for this ask only.
+func (h *harness) askScaryWithHorrorRemembered() response {
+	h.t.Helper()
+	h.chip(profileA, "Remember that", h.askNeverHorror(profileA))
+	r := h.askFunny(profileA, "something a little scary", "")
+	if got := ids(cardList(h.t, r)); !slices.Contains(got, "h1") {
+		h.t.Fatalf("cards = %v, want the horror title the ask wants", got)
+	}
+	if reply, _ := r.body["reply"].(string); !strings.HasSuffix(reply, " "+offerForget) {
+		h.t.Fatalf("reply = %q, want it to end with %q", reply, offerForget)
+	}
+	if got := suggestions(r); !slices.Equal(got, []string{"Forget it"}) {
+		h.t.Fatalf("suggestions = %v, want only Forget it", got)
+	}
+	if m := h.savedEntry(profileA).Memory; !slices.Equal(m.AvoidGenres, []string{"Horror"}) {
+		h.t.Fatalf("memory = %+v, want Horror still remembered", m)
+	}
+	return r
+}
+
+func TestAskedGenreBeatsRememberedAvoid(t *testing.T) {
+	h := newHarness(t)
+	h.script(understandScary, "h1")
+	h.askScaryWithHorrorRemembered()
+	r := h.askFunny(profileA, "something to watch tonight", "")
+	if got := ids(cardList(t, r)); slices.Contains(got, "h1") {
+		t.Fatalf("next new chat cards = %v, want no horror: the override was for one ask", got)
+	}
+}
+
+func TestForgetChipRemovesAvoid(t *testing.T) {
+	h := newHarness(t)
+	h.script(understandScary, "h1")
+	scary := h.askScaryWithHorrorRemembered()
+	r := h.chip(profileA, "Forget it", scary)
+	if r.body["reply"] != "Done. I'll stop leaving out Horror." || r.body["conversation_id"] != scary.body["conversation_id"] {
+		t.Fatalf("chip answer = %s, want the forget reply in the same chat", r.raw)
+	}
+	if m := h.savedEntry(profileA).Memory; len(m.AvoidGenres) != 0 {
+		t.Fatalf("memory = %+v, want Horror forgotten", m)
+	}
+	r = h.askFunny(profileA, "something to watch tonight", "")
+	if got := ids(cardList(t, r)); !slices.Contains(got, "h1") {
+		t.Fatalf("new conversation cards = %v, want the horror title h1", got)
+	}
+}

@@ -202,6 +202,7 @@ func TestChipWithNothingWaiting(t *testing.T) {
 	for _, tc := range []struct{ text, conv, want string }{
 		{"remember that!", "c1", "c1"},    // the profile's own chat keeps its id
 		{" Just this time. ", "c1", "c1"}, // case, spaces and end punctuation ignored
+		{"FORGET IT", "c1", "c1"},
 		{"Remember that", "not-held", ""}, // a chat the profile does not hold: a new id
 		{"Remember that", "", ""},
 	} {

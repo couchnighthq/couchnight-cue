@@ -28,6 +28,9 @@ import (
 // it, with the chips "Remember that" and "Just this time". Cue saves it to
 // the profile's memory only after "Remember that". Cue offers each genre
 // once per chat.
+//
+// When an ask overrides a remembered avoid, the reply also offers to forget
+// it, with the chip "Forget it" (Conversation.OfferForget).
 
 // Avoids is the hard list of genres to avoid for one ask, and the
 // remembered names the ask overrode.
@@ -88,6 +91,9 @@ type chatChange struct {
 	// offered in this chat yet. They become pending, and the reply asks
 	// whether to remember them.
 	offer profilestore.Memory
+	// overridden is the remembered genres to avoid that this ask wanted.
+	// Cue offers to forget them.
+	overridden []string
 }
 
 // apply makes the change to e's memory and to c, the conversation of the ask
@@ -100,6 +106,7 @@ func (ch chatChange) apply(e *profilestore.Entry, c *profilestore.Conversation) 
 	p.AvoidGenres = profilestore.AddNames(p.AvoidGenres, ch.offer.AvoidGenres)
 	p.AvoidGenres = profilestore.RemoveNames(withoutWanted(p.AvoidGenres, ch.wants), ch.forget.AvoidGenres)
 	p.Likes = profilestore.RemoveNames(profilestore.AddNames(p.Likes, ch.offer.Likes), ch.forget.Likes)
+	c.OfferForget = profilestore.RemoveNames(profilestore.AddNames(c.OfferForget, ch.overridden), ch.forget.AvoidGenres)
 }
 
 // Offerable returns the names in names that Cue may still offer to remember
@@ -139,6 +146,9 @@ const (
 	// ChipJustThisTime keeps the pending preferences for this chat only: Cue
 	// stops offering them here, and the chat's avoids stay.
 	ChipJustThisTime Chip = "Just this time"
+	// ChipForget removes from memory the remembered avoids that asks in this
+	// chat overrode.
+	ChipForget Chip = "Forget it"
 )
 
 // Fixed replies about remembering.
@@ -160,16 +170,29 @@ func ChipOf(text string) (Chip, bool) {
 	return "", false
 }
 
-var chips = []Chip{ChipRemember, ChipJustThisTime}
+var chips = []Chip{ChipRemember, ChipJustThisTime, ChipForget}
 
 // waiting reports whether conversation c holds something chip answers.
 func (chip Chip) waiting(c *profilestore.Conversation) bool {
-	return c != nil && !isEmpty(c.Pending)
+	if c == nil {
+		return false
+	}
+	if chip == ChipForget {
+		return len(c.OfferForget) > 0
+	}
+	return !isEmpty(c.Pending)
 }
 
 // resolve answers chip in conversation c of e and returns Cue's reply. The
 // caller has checked that chip is waiting in c.
 func (chip Chip) resolve(e *profilestore.Entry, c *profilestore.Conversation) string {
+	if chip == ChipForget {
+		reply := "Done. I'll stop leaving out " + joinNames(c.OfferForget, "and") + "."
+		e.Memory.Apply(profilestore.Memory{}, profilestore.Memory{AvoidGenres: c.OfferForget})
+		c.Avoid = profilestore.RemoveNames(c.Avoid, c.OfferForget)
+		c.OfferForget = nil
+		return reply
+	}
 	reply := replyJustThisTime
 	if chip == ChipRemember {
 		reply = "Got it. I'll remember that " + preferenceClause(c.Pending) + "."
@@ -184,16 +207,25 @@ func (chip Chip) resolve(e *profilestore.Entry, c *profilestore.Conversation) st
 
 // chipsFor is the chips that answer what waits in c, in a fixed order.
 func chipsFor(c *profilestore.Conversation) []string {
-	if c == nil || isEmpty(c.Pending) {
-		return nil
+	var out []string
+	for _, chip := range chips {
+		if chip.waiting(c) {
+			out = append(out, string(chip))
+		}
 	}
-	return []string{string(ChipRemember), string(ChipJustThisTime)}
+	return out
 }
 
 // offerSentence asks whether to remember m:
 // "Want me to remember that you never want Horror?"
 func offerSentence(m profilestore.Memory) string {
 	return "Want me to remember that " + preferenceClause(m) + "?"
+}
+
+// forgetSentence offers to forget the remembered avoids names:
+// "You asked me to always leave out Horror. Want me to forget that?"
+func forgetSentence(names []string) string {
+	return "You asked me to always leave out " + joinNames(names, "and") + ". Want me to forget that?"
 }
 
 // preferenceClause words m: "you never want Horror or Thriller and that you
