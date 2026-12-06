@@ -61,10 +61,11 @@ func New(h *settings.Holder, w ConfigWriter, client *http.Client) *Handler {
 	return &Handler{holder: h, writer: w, client: client}
 }
 
-// Routes registers the routes on r.
+// Routes registers the three routes on r.
 func (a *Handler) Routes(r *routes.Router) {
 	r.Register(http.MethodGet, PathModels, adminOnly(a.models))
 	r.Register(http.MethodPut, PathModel, adminOnly(a.save))
+	r.Register(http.MethodGet, PathPage, adminOnly(a.page))
 }
 
 // adminOnly answers 403 {"error":"admin_only"} unless Silo marked the caller

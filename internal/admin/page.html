@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cue model</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.5; }
+  body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  label { display: block; font-weight: 600; margin-bottom: 0.25rem; }
+  select, input { font: inherit; padding: 0.4rem; min-width: 18rem; max-width: 100%; }
+  button { font: inherit; padding: 0.4rem 1rem; margin: 0.75rem 0.5rem 0 0; }
+  .note { opacity: 0.8; }
+  #checks { padding-left: 1.25rem; }
+  .passed { color: #1a7f37; }
+  .failed { color: #cf222e; }
+  @media (prefers-color-scheme: dark) { .passed { color: #3fb950; } .failed { color: #f85149; } }
+</style>
+</head>
+<body>
+<h1>Cue model</h1>
+<p>Pick the model Cue asks the provider to run. Saving runs the four checks: the provider is reachable, it accepts the key, it has the model, and the model calls a tool.</p>
+
+<label for="model">Model</label>
+{{if .ShowList}}<select id="model">
+{{range .Options}}<option value="{{.ID}}"{{if .Selected}} selected{{end}}>{{.ID}}{{if .Unlisted}} (not on the provider){{end}}</option>
+{{end}}</select>
+{{else}}<input id="model" type="text" value="{{.Saved}}" maxlength="200" autocomplete="off">
+{{end}}<p class="note">{{.Message}}</p>
+
+<button id="save" type="button">Save</button>
+<button id="again" type="button" hidden>Check again</button>
+
+<p id="status" role="status" aria-live="polite"></p>
+<ul id="checks"></ul>
+
+{{range .Failures}}<p class="failure" data-status="{{.Status}}" hidden>{{.Text}}</p>
+{{end}}
+<script>
+(function () {
+  "use strict";
+  var labels = {{.Labels}};
+  var control = document.getElementById("model");
+  var saveButton = document.getElementById("save");
+  var againButton = document.getElementById("again");
+  var status = document.getElementById("status");
+  var list = document.getElementById("checks");
+  var saved = control.value;
+
+  // failureLine returns the page's line for a failed save; 0 means no answer.
+  function failureLine(code) {
+    var el = document.querySelector('.failure[data-status="' + code + '"]') ||
+      document.querySelector('.failure[data-status="0"]');
+    return el.textContent;
+  }
+
+  function showChecks(checks) {
+    list.replaceChildren();
+    checks.forEach(function (c) {
+      var li = document.createElement("li");
+      var label = labels[c.name] || c.name;
+      var notRun = c.message === "not run";
+      li.className = c.passed ? "passed" : (notRun ? "" : "failed");
+      li.textContent = label + ": " + (c.passed || notRun ? c.message : "failed, " + c.message);
+      list.appendChild(li);
+    });
+  }
+
+  function send(model) {
+    saveButton.disabled = againButton.disabled = true;
+    status.textContent = "Saving and running the checks.";
+    list.replaceChildren();
+    fetch("../../v1/admin/model", {
+      method: "PUT",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: model })
+    }).then(function (resp) {
+      if (!resp.ok) { return { code: resp.status }; }
+      return resp.json().then(function (data) { return { data: data }; }, function () { return { code: 0 }; });
+    }, function () {
+      return { code: 0 };
+    }).then(function (result) {
+      if (result.data) {
+        saved = result.data.model;
+        control.value = saved;
+        status.textContent = "Saved " + saved + ".";
+        showChecks(result.data.checks || []);
+        againButton.hidden = false;
+      } else {
+        status.textContent = failureLine(result.code);
+        control.value = saved;
+      }
+      saveButton.disabled = againButton.disabled = false;
+    });
+  }
+
+  saveButton.addEventListener("click", function () { send(control.value); });
+  againButton.addEventListener("click", function () { send(saved); });
+})();
+</script>
+</body>
+</html>
