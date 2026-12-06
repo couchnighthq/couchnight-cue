@@ -1,18 +1,18 @@
-// Package admin holds Cue's model page and the two admin routes behind it.
+// Package admin holds Cue's one admin route: the list of the provider's chat
+// models.
 //
-// The owner opens the page from Silo's admin menu ("Cue model"). It lists
-// the provider's chat models, saves the one the owner picks into Silo's
-// "model" settings entry, and shows the four configuration checks (see
-// internal/check) for the new model.
+// CouchNight web's plugin settings form calls it to fill the Model dropdown
+// (couchnighthq/couchnight-web#10): the manifest marks the model property in
+// the settings schema with "x-couchnight-options-route": "/v1/admin/models".
+// The owner saves the model with the form's own Save; Cue never writes
+// settings itself.
 //
-// Routes, under /api/v2/plugin-content/plugins/{installation_id}:
+// Route, under /api/v2/plugin-content/plugins/{installation_id}:
 //
-//	GET /v1/admin/models  the provider's chat models (ModelsResponse)
-//	PUT /v1/admin/model   save the model and run the checks (SaveModelRequest)
-//	GET /admin/model/     the page
+//	GET /v1/admin/models  the provider's chat models (OptionsResponse)
 //
-// Silo lets only admins reach these routes; every handler also refuses a
-// caller whose X-Silo-User-Role header is not "admin".
+// Silo lets only admins reach this route; the handler also refuses a caller
+// whose X-Silo-User-Role header is not "admin".
 package admin
 
 import (
@@ -28,44 +28,30 @@ import (
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
 )
 
-// The route paths, as Silo forwards them.
-const (
-	PathModels = "/v1/admin/models"
-	PathModel  = "/v1/admin/model"
-	PathPage   = "/admin/model/"
-)
+// PathModels is the route path, as Silo forwards it.
+const PathModels = "/v1/admin/models"
 
 // Silo stops waiting for a plugin route after 10 seconds (silo-server
-// internal/pluginhost/handshake.go:26). Cue stops listing models, and stops
-// the checks after a save, at 8, so its own answer reaches the owner first.
-const listBudget, checkBudget = 8 * time.Second, 8 * time.Second
+// internal/pluginhost/handshake.go:26). Cue stops listing models at 8, so its
+// own answer reaches the owner first.
+const listBudget = 8 * time.Second
 
-// ConfigWriter is the one plugin host call this package makes: it stores a
-// Silo settings entry for Cue. main.go passes the plugin host; tests pass a
-// recorder.
-type ConfigWriter interface {
-	SetGlobalConfigEntry(ctx context.Context, key string, value map[string]any) error
-}
-
-// Handler answers the model page and its routes.
+// Handler answers the admin models route.
 type Handler struct {
 	holder *settings.Holder
-	writer ConfigWriter
 	client *http.Client
 }
 
-// New returns a Handler. h holds the running settings; w stores the saved
-// model in Silo; client sends every provider request (nil means
-// http.DefaultClient), the same client main.go gives the configuration check.
-func New(h *settings.Holder, w ConfigWriter, client *http.Client) *Handler {
-	return &Handler{holder: h, writer: w, client: client}
+// New returns a Handler. h holds the running settings; client sends every
+// provider request (nil means http.DefaultClient), the same client main.go
+// gives the configuration check.
+func New(h *settings.Holder, client *http.Client) *Handler {
+	return &Handler{holder: h, client: client}
 }
 
-// Routes registers the three routes on r.
+// Routes registers the route on r.
 func (a *Handler) Routes(r *routes.Router) {
 	r.Register(http.MethodGet, PathModels, adminOnly(a.models))
-	r.Register(http.MethodPut, PathModel, adminOnly(a.save))
-	r.Register(http.MethodGet, PathPage, adminOnly(a.page))
 }
 
 // adminOnly answers 403 {"error":"admin_only"} unless Silo marked the caller

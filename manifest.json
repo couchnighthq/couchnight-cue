@@ -28,17 +28,7 @@
     }
   ],
   "http_routes": [
-    { "id": "admin-models", "method": "GET", "path": "/v1/admin/models", "access": "admin" },
-    { "id": "admin-model", "method": "PUT", "path": "/v1/admin/model", "access": "admin" },
-    {
-      "id": "admin-model-page",
-      "method": "GET",
-      "path": "/admin/model/",
-      "access": "admin",
-      "navigable": true,
-      "navigation_kind": "admin",
-      "navigation_label": "Cue model"
-    }
+    { "id": "admin-models", "method": "GET", "path": "/v1/admin/models", "access": "admin" }
   ],
   "global_config_schema": [
     {

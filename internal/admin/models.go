@@ -15,21 +15,23 @@ import (
 	_ "github.com/couchnighthq/couchnight-cue/internal/provider/adapters"
 )
 
-// ModelsResponse answers GET /v1/admin/models, in the shape Silo's own model
-// list for its AI providers uses (silo-server
-// internal/apiv2/admin_ai_providers.go:78-82).
-type ModelsResponse struct {
+// OptionsResponse answers GET /v1/admin/models in the live-options shape that
+// CouchNight web's plugin settings form reads for a dropdown
+// (couchnighthq/couchnight-web#10).
+type OptionsResponse struct {
 	Success bool `json:"success"`
 	// Message is written by Cue and never repeats the provider's text, which
 	// can echo the API key.
 	Message string `json:"message"`
-	// Models is sorted by id and never null.
-	Models []ModelItem `json:"models"`
+	// Options is sorted by model id and never null.
+	Options []Option `json:"options"`
 }
 
-// ModelItem is one model the provider lists.
-type ModelItem struct {
-	ID string `json:"id"`
+// Option is one model the provider lists. Value and Label are both the model
+// id, such as "gemma4:26b".
+type Option struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
 }
 
 // Messages for the model list.
@@ -50,11 +52,11 @@ func (a *Handler) models(ctx context.Context, _ *pluginv1.HandleHTTPRequest) *pl
 
 // listModels asks the running provider for its chat models within
 // listBudget. A failure gives Success false and Cue's own message.
-func (a *Handler) listModels(ctx context.Context) ModelsResponse {
+func (a *Handler) listModels(ctx context.Context) OptionsResponse {
 	ctx, cancel := context.WithTimeout(ctx, listBudget)
 	defer cancel()
 
-	out := ModelsResponse{Models: []ModelItem{}}
+	out := OptionsResponse{Options: []Option{}}
 	adapter, err := provider.New(a.holder.Settings(), a.client)
 	if err != nil {
 		out.Message = listFailure(ctx, err)
@@ -75,13 +77,13 @@ func (a *Handler) listModels(ctx context.Context) ModelsResponse {
 	}
 	slices.Sort(ids)
 	for _, id := range slices.Compact(ids) {
-		out.Models = append(out.Models, ModelItem{ID: id})
+		out.Options = append(out.Options, Option{Value: id, Label: id})
 	}
 	out.Success = true
-	if len(out.Models) == 0 {
+	if len(out.Options) == 0 {
 		out.Message = msgEmpty
 	} else {
-		out.Message = fmt.Sprintf(msgListed, len(out.Models))
+		out.Message = fmt.Sprintf(msgListed, len(out.Options))
 	}
 	return out
 }

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"net/http"
 	"testing"
 
 	"github.com/couchnighthq/couchnight-cue/internal/provider/fakeollama"
@@ -9,28 +10,31 @@ import (
 func TestRefusesNonAdminCallers(t *testing.T) {
 	fake := fakeollama.New(fakeollama.Options{Models: []string{"gemma4:26b"}})
 	defer fake.Close()
-	f := newFixture(holderFor(t, fake.URL, "", "gemma4:26b"))
+	f := newFixture(holderFor(t, "ollama", fake.URL, "", "gemma4:26b"), http.DefaultClient)
 
-	routes := []struct{ method, path, body string }{
-		{"GET", "/v1/admin/models", ""},
-		{"PUT", "/v1/admin/model", `{"model":"qwen3:32b"}`},
-		{"GET", "/admin/model/", ""},
-	}
 	for _, role := range []string{"user", ""} {
-		for _, r := range routes {
-			resp := f.call(t, role, r.method, r.path, []byte(r.body))
-			if resp.GetStatusCode() != 403 || errorCode(t, resp) != "admin_only" {
-				t.Fatalf("role %q %s %s = %d %s, want 403 admin_only", role, r.method, r.path, resp.GetStatusCode(), resp.GetBody())
-			}
+		resp := f.call(t, role, "GET", "/v1/admin/models")
+		if resp.GetStatusCode() != 403 || errorCode(t, resp) != "admin_only" {
+			t.Fatalf("role %q GET /v1/admin/models = %d %s, want 403 admin_only", role, resp.GetStatusCode(), resp.GetBody())
 		}
 	}
-	if w := f.writer.calls(); len(w) != 0 {
-		t.Fatalf("writes = %v, want none", w)
+	if got := fake.AuthHeaders(); len(got) != 0 {
+		t.Fatalf("the fake got %d requests, want none", len(got))
 	}
-	if f.holder.Model() != "gemma4:26b" {
-		t.Fatalf("model = %q, want gemma4:26b unchanged", f.holder.Model())
-	}
-	if fake.ChatCount() != 0 {
-		t.Fatalf("the fake got %d chat requests, want none", fake.ChatCount())
+}
+
+func TestModelPageRoutesAreGone(t *testing.T) {
+	fake := fakeollama.New(fakeollama.Options{Models: []string{"gemma4:26b"}})
+	defer fake.Close()
+	f := newFixture(holderFor(t, "ollama", fake.URL, "", "gemma4:26b"), http.DefaultClient)
+
+	for _, r := range []struct{ method, path string }{
+		{"PUT", "/v1/admin/model"},
+		{"GET", "/admin/model/"},
+	} {
+		resp := f.call(t, "admin", r.method, r.path)
+		if resp.GetStatusCode() != 404 || errorCode(t, resp) != "not_found" {
+			t.Fatalf("%s %s = %d %s, want 404 not_found", r.method, r.path, resp.GetStatusCode(), resp.GetBody())
+		}
 	}
 }

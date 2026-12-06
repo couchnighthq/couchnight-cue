@@ -3,9 +3,7 @@ package admin
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"sync"
 	"testing"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
@@ -14,35 +12,6 @@ import (
 	"github.com/couchnighthq/couchnight-cue/internal/routes"
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
 )
-
-// write is one SetGlobalConfigEntry call the recorder saw.
-type write struct {
-	key   string
-	value map[string]any
-}
-
-// recorder stands in for Silo's plugin host. It records every config write
-// and fails each one when err is set.
-type recorder struct {
-	mu     sync.Mutex
-	err    error
-	writes []write
-}
-
-func (r *recorder) SetGlobalConfigEntry(_ context.Context, key string, value map[string]any) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.writes = append(r.writes, write{key: key, value: value})
-	return r.err
-}
-
-func (r *recorder) calls() []write {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]write(nil), r.writes...)
-}
-
-var errHostDown = errors.New("host write failed")
 
 // configEntry builds one Silo config entry.
 func configEntry(t *testing.T, key string, value map[string]any) *pluginv1.ConfigEntry {
@@ -54,50 +23,53 @@ func configEntry(t *testing.T, key string, value map[string]any) *pluginv1.Confi
 	return &pluginv1.ConfigEntry{Key: key, Value: v}
 }
 
-// holderFor returns running settings that point at address. model "" means
-// Silo sent no "model" entry.
-func holderFor(t *testing.T, address, apiKey, model string) *settings.Holder {
+// holderFor returns running settings for the provider type name (such as
+// "ollama") at address, with apiKey and model saved in the settings entry.
+// model "" means no model was saved.
+func holderFor(t *testing.T, provider, address, apiKey, model string) *settings.Holder {
 	t.Helper()
-	entries := []*pluginv1.ConfigEntry{configEntry(t, settings.EntryKey, map[string]any{
-		"provider":      "ollama",
+	value := map[string]any{
+		"provider":      provider,
 		"address":       address,
 		"api_key":       apiKey,
 		"cloud_private": false,
 		"chattiness":    "brief",
-	})}
+	}
 	if model != "" {
-		entries = append(entries, configEntry(t, settings.ModelEntryKey, map[string]any{"model": model}))
+		value["model"] = model
 	}
 	h := &settings.Holder{}
-	if err := h.Configure(context.Background(), entries); err != nil {
+	if err := h.Configure(context.Background(), []*pluginv1.ConfigEntry{configEntry(t, settings.EntryKey, value)}); err != nil {
 		t.Fatalf("Configure: %v", err)
 	}
 	return h
 }
 
-// fixture is a Handler registered on a Router, with its recorder.
+// fixture is a Handler registered on a Router.
 type fixture struct {
 	holder *settings.Holder
-	writer *recorder
 	router *routes.Router
 }
 
-func newFixture(h *settings.Holder) *fixture {
-	f := &fixture{holder: h, writer: &recorder{}, router: &routes.Router{}}
-	New(h, f.writer, http.DefaultClient).Routes(f.router)
+// newFixture registers a Handler for h on a new Router. client sends the
+// provider requests; a test against a fake with its own TLS client passes
+// that client.
+func newFixture(h *settings.Holder, client *http.Client) *fixture {
+	f := &fixture{holder: h, router: &routes.Router{}}
+	New(h, client).Routes(f.router)
 	return f
 }
 
 // call sends one request through the router as Silo would, with role as
 // X-Silo-User-Role ("" sends no role header).
-func (f *fixture) call(t *testing.T, role, method, path string, body []byte) *pluginv1.HandleHTTPResponse {
+func (f *fixture) call(t *testing.T, role, method, path string) *pluginv1.HandleHTTPResponse {
 	t.Helper()
 	headers := map[string]string{"X-Silo-User-Id": "1"}
 	if role != "" {
 		headers["X-Silo-User-Role"] = role
 	}
 	resp, err := f.router.Handle(context.Background(), &pluginv1.HandleHTTPRequest{
-		Method: method, Path: path, Headers: headers, Body: body,
+		Method: method, Path: path, Headers: headers,
 	})
 	if err != nil {
 		t.Fatalf("Handle(%s %s): %v", method, path, err)

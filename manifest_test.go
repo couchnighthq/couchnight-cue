@@ -108,7 +108,7 @@ func TestManifestDeclaresSettings(t *testing.T) {
 	}
 }
 
-func TestManifestDeclaresModelEntryAndAdminRoutes(t *testing.T) {
+func TestManifestDeclaresModelsRoute(t *testing.T) {
 	m, err := manifest.Load(manifestJSON)
 	if err != nil {
 		t.Fatalf("manifest.Load: %v", err)
@@ -117,39 +117,19 @@ func TestManifestDeclaresModelEntryAndAdminRoutes(t *testing.T) {
 		t.Fatalf("manifest.Validate: %v", err)
 	}
 
-	var model, main *pluginv1.ConfigSchema
-	for _, s := range m.GetGlobalConfigSchema() {
-		switch s.GetKey() {
-		case settings.ModelEntryKey:
-			model = s
-		case settings.EntryKey:
-			main = s
-		}
-	}
-	if model == nil || model.GetRequired() {
-		t.Fatalf("model entry = %v, want an entry with required false", model)
-	}
-	if main == nil || field(t, main, "model") != nil {
-		t.Fatal("the settings entry is missing or still has a model field")
-	}
-
-	type route struct {
-		id, method, path, access string
-		navigable                bool
-		kind, label              string
-	}
-	want := []route{
-		{"admin-models", "GET", "/v1/admin/models", "admin", false, "", ""},
-		{"admin-model", "PUT", "/v1/admin/model", "admin", false, "", ""},
-		{"admin-model-page", "GET", "/admin/model/", "admin", true, "admin", "Cue model"},
-	}
-	got := map[string]route{}
+	var models *pluginv1.HttpRouteDescriptor
 	for _, r := range m.GetHttpRoutes() {
-		got[r.GetId()] = route{r.GetId(), r.GetMethod(), r.GetPath(), r.GetAccess(), r.GetNavigable(), r.GetNavigationKind(), r.GetNavigationLabel()}
-	}
-	for _, w := range want {
-		if got[w.id] != w {
-			t.Fatalf("route %q = %+v, want %+v", w.id, got[w.id], w)
+		if r.GetPath() == "/v1/admin/model" || r.GetPath() == "/admin/model/" {
+			t.Fatalf("route %q still declares %s %s; the model page is gone", r.GetId(), r.GetMethod(), r.GetPath())
 		}
+		if r.GetNavigable() || r.GetNavigationKind() != "" || r.GetNavigationLabel() != "" {
+			t.Fatalf("route %q has an admin menu entry; Cue declares none", r.GetId())
+		}
+		if r.GetId() == "admin-models" {
+			models = r
+		}
+	}
+	if models == nil || models.GetMethod() != "GET" || models.GetPath() != "/v1/admin/models" || models.GetAccess() != "admin" {
+		t.Fatalf("admin-models = %v, want GET /v1/admin/models with access admin", models)
 	}
 }
