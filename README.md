@@ -70,6 +70,7 @@ Later changes add to this layout and do not rename it.
 | `internal/settings` | `Settings`, `Parse`, `Holder` (the running settings) |
 | `internal/provider` | the adapter interface (`Adapter`), its request and answer types, errors, `New` |
 | `internal/provider/ollama` | the Ollama adapter; each later provider is a sibling package that registers itself with `provider.Register` |
+| `internal/provider/adapters` | loads every adapter; every package that calls `provider.New` imports it |
 | `internal/provider/fakeollama` | a fake Ollama server for tests |
 | `internal/check` | the configuration check: `Run`, `Result`, `Report`, `Server` |
 | `internal/routes` | `Router`, which later changes register their web routes on |

@@ -23,8 +23,8 @@ import (
 	"strings"
 
 	"github.com/couchnighthq/couchnight-cue/internal/provider"
-	// The Ollama adapter registers itself with the provider package.
-	_ "github.com/couchnighthq/couchnight-cue/internal/provider/ollama"
+	// Every adapter registers itself with the provider package.
+	_ "github.com/couchnighthq/couchnight-cue/internal/provider/adapters"
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
 )
 
