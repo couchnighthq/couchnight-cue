@@ -37,13 +37,17 @@ func main() {
 	// The ask routes get no HTTP client and no Silo host client: Cue answers
 	// asks only from the results the app posts, and never calls Silo. The
 	// model client holds the HTTP client, and the profile store reaches
-	// Silo's instance state only through hostState's two methods.
+	// Silo's instance state only through hostState's two methods. The ask
+	// routes and the profile settings routes share one profile store, since
+	// both write the same per-profile entry.
+	profiles := profilestore.New(hostState{host: siloHost})
 	routes.RegisterAsk(router, routes.AskDeps{
 		Jobs:     ask.NewStore(time.Now),
 		Settings: holder,
-		Profiles: profilestore.New(hostState{host: siloHost}),
+		Profiles: profiles,
 		Model:    modelclient.New(holder, client),
 	})
+	routes.RegisterProfile(router, profiles)
 	routes.RegisterPage(router)
 
 	sdkruntime.ServeManifestWithOptions(manifestJSON, version,

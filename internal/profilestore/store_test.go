@@ -112,3 +112,36 @@ func TestMemoryApply(t *testing.T) {
 		t.Fatalf("avoid = %v, want War forgotten", m.AvoidGenres)
 	}
 }
+
+// An ask reads the entry, a settings save writes it, and then the ask
+// writes. On a store that keeps versions the ask's write conflicts, Update
+// reads again, and the saved chattiness survives next to the ask's turn.
+func TestUpdateKeepsInterleavedBehavior(t *testing.T) {
+	s, _, now := testStore()
+	ctx := context.Background()
+	calls := 0
+	err := s.Update(ctx, 1, "p", func(e *Entry) {
+		calls++
+		if calls == 1 {
+			// The settings save finishes while the ask is between its read
+			// and its write.
+			if err := s.Update(ctx, 1, "p", func(e *Entry) { e.Behavior.Chattiness = "brief" }); err != nil {
+				t.Fatalf("settings save: %v", err)
+			}
+		}
+		e.AddTurn("c1", Turn{At: *now, Ask: "something funny"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 {
+		t.Fatalf("the ask's change ran %d times, want 2 (one conflict, one retry)", calls)
+	}
+	e, err := s.Load(ctx, 1, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Behavior.Chattiness != "brief" || e.Conversation("c1") == nil {
+		t.Fatalf("entry = %+v, want brief kept and the ask's turn saved", e)
+	}
+}

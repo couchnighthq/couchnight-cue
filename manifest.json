@@ -38,6 +38,8 @@
       "navigation_kind": "user"
     },
     { "id": "status", "method": "GET", "path": "/v1/status", "access": "authenticated" },
+    { "id": "profile-settings-read", "method": "GET", "path": "/v1/profile/settings", "access": "authenticated" },
+    { "id": "profile-settings-write", "method": "PUT", "path": "/v1/profile/settings", "access": "authenticated" },
     { "id": "ask-create", "method": "POST", "path": "/v1/asks", "access": "authenticated" },
     { "id": "ask-read", "method": "GET", "path": "/v1/asks/*", "access": "authenticated" },
     { "id": "ask-results", "method": "POST", "path": "/v1/asks/*", "access": "authenticated" }
@@ -46,9 +48,9 @@
     {
       "key": "settings",
       "title": "Provider",
-      "description": "The model provider Cue uses, and how Cue talks.",
+      "description": "The model provider Cue uses.",
       "required": true,
-      "json_schema": "{\"type\":\"object\",\"properties\":{\"provider\":{\"type\":\"string\",\"enum\":[\"ollama\"]},\"address\":{\"type\":\"string\"},\"api_key\":{\"type\":\"string\"},\"cloud_private\":{\"type\":\"boolean\"},\"chattiness\":{\"type\":\"string\",\"enum\":[\"brief\",\"normal\",\"chatty\"]}}}",
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"provider\":{\"type\":\"string\",\"enum\":[\"ollama\"]},\"address\":{\"type\":\"string\"},\"api_key\":{\"type\":\"string\"},\"cloud_private\":{\"type\":\"boolean\"}}}",
       "admin_form": {
         "fields": [
           {
@@ -84,18 +86,6 @@
             "description": "With a cloud provider, ask it not to keep or train on Cue's requests.",
             "control": "ADMIN_FORM_CONTROL_SWITCH",
             "default_value": true
-          },
-          {
-            "key": "chattiness",
-            "label": "Chattiness",
-            "description": "How much Cue says. Brief is one short line per card and a one-sentence reply.",
-            "control": "ADMIN_FORM_CONTROL_SELECT",
-            "default_value": "normal",
-            "options": [
-              { "value": "brief", "label": "Brief" },
-              { "value": "normal", "label": "Normal" },
-              { "value": "chatty", "label": "Chatty" }
-            ]
           }
         ]
       }

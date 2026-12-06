@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
@@ -8,6 +9,8 @@ import (
 	"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/capability"
 	"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/manifest"
 
+	"github.com/couchnighthq/couchnight-cue/internal/profilestore"
+	"github.com/couchnighthq/couchnight-cue/internal/routes"
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
 )
 
@@ -75,15 +78,18 @@ func TestManifestDeclaresSettings(t *testing.T) {
 		t.Fatalf("provider options = %v, want only ollama", got)
 	}
 
-	chattiness := field(t, main, "chattiness")
-	if chattiness == nil || chattiness.GetControl() != pluginv1.AdminFormControl_ADMIN_FORM_CONTROL_SELECT {
-		t.Fatalf("chattiness = %v, want a select", chattiness)
+	// Chattiness is set per profile through /v1/profile/settings, not here.
+	if field(t, main, "chattiness") != nil {
+		t.Fatal("the settings entry still has a chattiness field; chattiness is set per profile")
 	}
-	if got, _ := json.Marshal(optionValues(chattiness)); string(got) != `["brief","normal","chatty"]` {
-		t.Fatalf("chattiness options = %s, want brief, normal, chatty", got)
+	var props struct {
+		Properties map[string]any `json:"properties"`
 	}
-	if chattiness.GetDefaultValue().GetStringValue() != "normal" {
-		t.Fatalf("chattiness default = %v, want normal", chattiness.GetDefaultValue())
+	if err := json.Unmarshal([]byte(main.GetJsonSchema()), &props); err != nil {
+		t.Fatalf("settings json_schema: %v", err)
+	}
+	if _, ok := props.Properties["chattiness"]; ok {
+		t.Fatal("the settings json_schema still declares chattiness")
 	}
 
 	for _, k := range []string{"address", "cloud_private"} {
@@ -136,5 +142,38 @@ func TestManifestDeclaresRoutes(t *testing.T) {
 	page := routes["GET /"]
 	if !page.GetNavigable() || page.GetNavigationKind() != "user" || page.GetNavigationLabel() != "Cue" {
 		t.Fatalf("GET / = %v, want a navigable user page labelled Cue", page)
+	}
+}
+
+// The CouchNight app reads and changes a profile's chattiness through these
+// two routes. Any signed-in profile may call them for itself, so they are
+// authenticated, not admin, and they are not pages.
+func TestManifestDeclaresProfileSettingsRoutes(t *testing.T) {
+	m, err := manifest.Load(manifestJSON)
+	if err != nil {
+		t.Fatalf("manifest.Load: %v", err)
+	}
+	declared := map[string]*pluginv1.HttpRouteDescriptor{}
+	for _, r := range m.GetHttpRoutes() {
+		declared[r.GetMethod()+" "+r.GetPath()] = r
+	}
+	router := &routes.Router{}
+	routes.RegisterProfile(router, profilestore.New(profilestore.NewFakeState()))
+	for _, method := range []string{"GET", "PUT"} {
+		key := method + " /v1/profile/settings"
+		r := declared[key]
+		if r == nil {
+			t.Fatalf("manifest has no route %q", key)
+		}
+		if r.GetAccess() != "authenticated" || r.GetId() == "" || r.GetNavigable() {
+			t.Fatalf("%s = %v, want an authenticated route with an id that is not navigable", key, r)
+		}
+		resp, err := router.Handle(context.Background(), &pluginv1.HandleHTTPRequest{
+			Method: method, Path: "/v1/profile/settings", Body: []byte(`{}`),
+			Headers: map[string]string{"X-Silo-User-Id": "7", "X-Silo-User-Role": "user", "X-Silo-Profile-Id": "p1"},
+		})
+		if err != nil || resp.GetStatusCode() == 404 {
+			t.Fatalf("router answers %s with %v %v, want a handler", key, resp.GetStatusCode(), err)
+		}
 	}
 }
