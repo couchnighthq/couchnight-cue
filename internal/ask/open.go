@@ -23,8 +23,9 @@ import (
 // and a search for a named title ("like Arcane"). When that search finds the
 // title, one more round asks for similar titles. Cue then merges and checks
 // the candidates, and in the background asks the model to pick 3 to 6 (pick).
-// Cue's rules check every pick (check.go) and the job saves the turn and any
-// lasting preference in the profile's entry before it ends.
+// Cue's rules check every pick (check.go) and the job saves the turn and the
+// chat's avoids and pending preferences (avoid.go) in the profile's entry
+// before it ends.
 //
 // A follow-up (an ask in a conversation the profile holds) skips the word
 // search and asks the model first, with the conversation's recent turns.
@@ -501,13 +502,12 @@ func (a *Asker) understand(o Owner, id string) {
 	offer := Offerable(remember, mem, &conv)
 	chat := addNew(conv.Avoid, offer.AvoidGenres)
 	// The hard list: remembered, this chat's and this ask's avoids, minus
-	// what the ask wants. Liked genres, remembered or pending or kept with
-	// "Just this time", only guide the picks.
+	// what the ask wants. Liked genres, remembered or pending, only guide
+	// the picks.
 	var overridden []string
 	f.AvoidGenres, overridden = Avoids(mem.AvoidGenres, chat, said, wants)
 	f.Genres = addNew(slices.Clone(wants), mem.Likes)
 	f.Genres = addNew(f.Genres, addNew(conv.Pending.Likes, offer.Likes))
-	f.Genres = addNew(f.Genres, conv.Declined.Likes)
 
 	_ = a.Jobs.Advance(o, id, func(j *Job) error {
 		j.Filters = f
