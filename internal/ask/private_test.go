@@ -314,3 +314,54 @@ func TestCloudPrivateWithoutQueryStillSearches(t *testing.T) {
 		t.Fatalf("answer = %+v, want one card", done)
 	}
 }
+
+// The owner turns on a private cloud provider after round 2's steps were
+// chosen with For You and Watch Tonight. The pick request must still hold
+// no title from those steps.
+func TestPrivateTurnedOnMidAskDropsHistoryCandidates(t *testing.T) {
+	m := &recordingModel{understand: Understanding{Filters: Filters{Query: "funny"}}}
+	h := privateHarness(t, "openai", false, m)
+	id := h.start("something funny")
+	v := h.post(id, map[string][]Item{"something funny": {detailed("0", "Unrelated")}}, nil)
+	if !slices.Contains(stepKinds(v), KindWatchTonight) || !slices.Contains(stepKinds(v), KindForYou) {
+		t.Fatalf("round 2 steps %v, want the history steps while cloud_private is off", stepKinds(v))
+	}
+
+	h.asker.Settings = holderWith(t, "openai", true)
+	done := h.post(id, map[string][]Item{"funny": {detailed("1", "Paddington")}}, map[string][]Item{
+		KindWatchTonight: {detailed("9", "Half Watched Show")},
+		KindForYou:       {detailed("8", "Recommended From History")},
+	})
+	if done.Status != StatusDone {
+		t.Fatalf("ask = %+v, want done", done)
+	}
+	calls := m.recorded(t)
+	pick := calls[len(calls)-1]
+	if pick.Tool != "pick" {
+		t.Fatalf("last call = %s, want pick", pick.Tool)
+	}
+	all := strings.Join(m.requests(t), "\n")
+	for _, banned := range []string{"half watched show", "recommended from history"} {
+		if strings.Contains(all, banned) {
+			t.Fatalf("the private pick request holds %q:\n%s", banned, all)
+		}
+	}
+	if len(pick.Candidates) != 1 || pick.Candidates[0].Title != "Paddington" {
+		t.Fatalf("pick candidates = %+v, want only the search result", pick.Candidates)
+	}
+}
+
+func TestPrivatePickWithOnlyHistoryCandidatesSendsNothing(t *testing.T) {
+	m := &recordingModel{}
+	cands := []Candidate{
+		{Item: detailed("9", "Half Watched Show"), Source: SourceWatchTonight},
+		{Item: detailed("8", "Recommended From History"), Source: SourceForYou},
+	}
+	res, err := Private(m, profilestore.Memory{}).Pick(context.Background(), "anything", Filters{}, cands, settings.ChattinessNormal)
+	if err != nil || len(res.Picks) != 0 {
+		t.Fatalf("Pick = %+v, %v, want no picks and no error", res, err)
+	}
+	if n := len(m.recorded(t)); n != 0 {
+		t.Fatalf("the model got %d calls, want none", n)
+	}
+}

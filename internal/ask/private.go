@@ -39,7 +39,10 @@ type privateModel struct {
 // memory. Pick gets the filters without mem's genres (the candidates have
 // already passed HardFilter with the merged list, so the model gains
 // nothing from them) and candidates labelled "c1".."cN" in place of their
-// ids, with TMDB id, poster address and request state cleared. Picks are
+// ids, with TMDB id, poster address and request state cleared. Pick also
+// drops every For You and Watch Tonight candidate itself: the ask flow
+// leaves those steps out, but the owner can turn privacy on after an ask
+// chose its steps. Picks are
 // mapped back from the labels; a pick of any other value is dropped, and
 // CheckPicks then tops the answer up.
 func Private(inner Model, mem profilestore.Memory) Model {
@@ -60,13 +63,20 @@ func (p *privateModel) Pick(ctx context.Context, ask string, f Filters, candidat
 
 	labelled := make([]Candidate, 0, len(candidates))
 	byLabel := map[string]string{}
-	for i, x := range candidates {
-		label := fmt.Sprintf("c%d", i+1)
+	for _, x := range candidates {
+		if x.Source == SourceForYou || x.Source == SourceWatchTonight {
+			continue
+		}
+		label := fmt.Sprintf("c%d", len(labelled)+1)
 		byLabel[label] = x.ItemID
 		item := x.Item
 		item.ItemID, item.TMDBID, item.PosterURL, item.RequestState = label, 0, "", ""
 		item.Genres = slices.Clone(item.Genres)
 		labelled = append(labelled, Candidate{Item: item, Source: x.Source, Like: x.Like})
+	}
+	if len(labelled) == 0 {
+		// Nothing may go to the cloud; CheckPicks tops the answer up.
+		return PickResult{}, nil
 	}
 
 	res, err := p.inner.Pick(ctx, ask, f, labelled, c)
