@@ -400,3 +400,21 @@ func TestStuckProfileReadDoesNotHoldTheAsk(t *testing.T) {
 		t.Fatalf("answer = %+v after %v, want done within the profile time limits", v, time.Since(start))
 	}
 }
+
+// TestNoOfferWhenTurnNotSaved: when the ask's save fails, nothing is
+// pending, so the reply does not ask whether to remember.
+func TestNoOfferWhenTurnNotSaved(t *testing.T) {
+	m := &fakeModel{understand: func(string, profilestore.Memory, []string) (Understanding, error) {
+		return Understanding{Remember: profilestore.Memory{AvoidGenres: []string{"Horror"}}}, nil
+	}}
+	h := newOpen(t, m)
+	id := h.missRound1("I never want horror")
+	h.state.ForceConflicts(3)
+	v := h.post(id, nil, map[string][]Item{KindForYou: {movie("2", 90), movie("3", 90, "Horror")}})
+	if strings.Contains(v.Reply, "remember") || len(v.Suggestions) != 0 {
+		t.Fatalf("answer = %+v, want no offer and no chips", v)
+	}
+	if cardIDs(v.Cards) != "2" {
+		t.Fatalf("cards = %+v, want the stated avoid still applied to this answer", v.Cards)
+	}
+}
