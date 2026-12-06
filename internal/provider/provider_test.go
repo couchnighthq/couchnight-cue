@@ -117,9 +117,9 @@ func TestRedirectErrorFromNoRedirect(t *testing.T) {
 	}
 }
 
-// The admin model route (#2, internal/admin) lists what ListModels returns;
-// these two cases cover the adapter side until that package is in this
-// branch's base.
+// The admin model route (GET /v1/admin/models in internal/admin, added by
+// the model page change) lists what ListModels returns. These two cases
+// cover the adapter side until that package is in this branch's base.
 func TestListModelsForEachCloudProvider(t *testing.T) {
 	for _, kind := range cloudTypes {
 		t.Run(kind, func(t *testing.T) {
