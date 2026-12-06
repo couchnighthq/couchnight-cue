@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,9 @@ import (
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/couchnighthq/couchnight-cue/internal/ask"
+	"github.com/couchnighthq/couchnight-cue/internal/modelclient"
+	"github.com/couchnighthq/couchnight-cue/internal/profilestore"
+	"github.com/couchnighthq/couchnight-cue/internal/provider/fakeollama"
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
 	"github.com/couchnighthq/couchnight-cue/internal/testkit/outbound"
 )
@@ -35,16 +39,36 @@ type harness struct {
 	router *Router
 	rec    *outbound.Recorder
 	holder *settings.Holder
+	model  *fakeollama.Server
+	state  *profilestore.FakeState
 	now    time.Time
 }
 
 // newHarness builds Cue's routes the way main.go does, with the
-// outbound-request recorder installed for the whole test.
+// outbound-request recorder installed for the whole test. The model is a
+// fake Ollama server, and Silo's instance state is an in-memory fake.
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	h := &harness{t: t, router: &Router{}, holder: &settings.Holder{}, now: time.Date(2026, 12, 6, 20, 0, 0, 0, time.UTC)}
 	h.rec = outbound.Install(t)
-	RegisterAsk(h.router, ask.NewStore(func() time.Time { return h.now }), h.holder)
+	h.model = fakeollama.New(fakeollama.Options{Models: []string{settings.DefaultModel}})
+	t.Cleanup(h.model.Close)
+	v, err := structpb.NewStruct(map[string]any{"address": h.model.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = h.holder.Configure(context.Background(), []*pluginv1.ConfigEntry{{Key: settings.EntryKey, Value: v}})
+	h.state = profilestore.NewFakeState()
+	profiles := profilestore.New(h.state)
+	profiles.Now = func() time.Time { return h.now }
+	RegisterAsk(h.router, AskDeps{
+		Jobs:     ask.NewStore(func() time.Time { return h.now }),
+		Settings: h.holder,
+		Profiles: profiles,
+		// http.DefaultClient sends through http.DefaultTransport, which the
+		// recorder replaced, so every model request is recorded too.
+		Model: modelclient.New(h.holder, http.DefaultClient),
+	})
 	RegisterPage(h.router)
 	return h
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/httproute"
 
 	"github.com/couchnighthq/couchnight-cue/internal/ask"
+	"github.com/couchnighthq/couchnight-cue/internal/profilestore"
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
 )
 
@@ -22,6 +23,20 @@ const (
 
 const asksPath = "/v1/asks"
 
+// AskDeps is what the ask routes need.
+type AskDeps struct {
+	// Jobs keeps the ask jobs in memory.
+	Jobs *ask.Store
+	// Settings are the running provider settings.
+	Settings *settings.Holder
+	// Profiles keeps each profile's memory and conversations. Nil means Cue
+	// remembers nothing.
+	Profiles *profilestore.Store
+	// Model reads open asks and picks titles. Nil means open asks get the
+	// word-search answer.
+	Model ask.Model
+}
+
 // RegisterAsk adds the status and ask routes to r: GET /v1/status,
 // POST /v1/asks, GET /v1/asks/* and POST /v1/asks/*. The two "/*" routes
 // split the ask id and "/results" from the path themselves and send any
@@ -29,9 +44,12 @@ const asksPath = "/v1/asks"
 //
 // Each ask handler takes the caller's account and profile only from Silo's
 // X-Silo-User-Id and X-Silo-Profile-Id headers, and answers no_profile
-// before reading the body when Silo verified no profile.
-func RegisterAsk(r *Router, store *ask.Store, s *settings.Holder) {
-	h := &askHandlers{store: store, settings: s, asker: &ask.Asker{Jobs: store, Settings: s}}
+// before reading the body when Silo verified no profile. Model work runs in
+// the background, so every route answers at once.
+func RegisterAsk(r *Router, d AskDeps) {
+	h := &askHandlers{store: d.Jobs, settings: d.Settings, asker: &ask.Asker{
+		Jobs: d.Jobs, Settings: d.Settings, Profiles: d.Profiles, Model: d.Model,
+	}}
 	r.Register("GET", "/v1/status", h.status)
 	r.Register("POST", asksPath, h.create)
 	r.Register("GET", asksPath+"/*", h.get)
