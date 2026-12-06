@@ -47,7 +47,6 @@ type Job struct {
 	status  Status
 	round   int
 	steps   []Step
-	results []Result
 	reply   string
 	cards   []Card
 }
@@ -187,14 +186,6 @@ func (s *Store) SubmitResults(o Owner, askID string, round int, results []Result
 	}
 	if j.status != StatusNeedsSteps || round != j.round {
 		return ErrWrongRound
-	}
-	for _, r := range results {
-		for _, st := range j.steps {
-			if r.StepID == st.StepID {
-				j.results = append(j.results, r)
-				break
-			}
-		}
 	}
 	out := Decide(j.steps, results)
 	j.status, j.reply, j.cards = out.Status, out.Reply, out.Cards
