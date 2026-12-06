@@ -48,8 +48,10 @@ const (
 // Settings is Cue's parsed configuration.
 type Settings struct {
 	// Provider is the model provider's type name, the same name Silo's own AI
-	// settings use. Only "ollama" works today. Another name is kept as typed
-	// so the configuration check can say it is not supported yet.
+	// settings use: "ollama", "openai", "openrouter", "groq", "gemini",
+	// "custom" (any OpenAI-compatible service), or "anthropic", which Silo's
+	// AI settings lack. Another name is kept as typed so the configuration
+	// check can say it is not supported.
 	Provider string
 	// Address is the provider's base URL. It is kept as typed, even when blank
 	// or malformed, so the configuration check can name the problem.
@@ -58,12 +60,22 @@ type Settings struct {
 	APIKey string
 	// Model is the model id Cue asks the provider to run.
 	Model string
-	// CloudPrivate asks cloud providers not to keep or train on Cue's
-	// requests. A later change reads it.
+	// CloudPrivate limits what Cue sends a cloud provider (see IsCloud): the
+	// ask, the earlier asks of the conversation and the candidates' title
+	// details, and never the profile's memory or its viewing history.
 	CloudPrivate bool
 	// Chattiness is how much Cue says. A later change makes replies follow it.
 	Chattiness Chattiness
 }
+
+// IsCloud reports whether provider type t sends Cue's requests off the home
+// network. Every type except "ollama" counts as cloud, "custom" included,
+// because Cue cannot see where a custom address points.
+func IsCloud(t string) bool { return t != DefaultProvider }
+
+// PrivateCloud reports whether Cue must hold back the profile's memory and
+// viewing history from the model: a cloud provider with CloudPrivate on.
+func (s Settings) PrivateCloud() bool { return IsCloud(s.Provider) && s.CloudPrivate }
 
 // Defaults returns the settings of a fresh install.
 func Defaults() Settings {

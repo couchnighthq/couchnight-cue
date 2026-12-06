@@ -301,13 +301,13 @@ func TestMessageOmitsAPIKey(t *testing.T) {
 
 func TestRunRejectsUnsupportedProvider(t *testing.T) {
 	s := settings.Parse(nil)
-	s.Provider = "openai"
+	s.Provider = "whisper"
 	got := run(t, s)
 	if got.OK {
-		t.Fatal("OK = true for provider openai")
+		t.Fatal("OK = true for provider whisper")
 	}
 	wantResults(t, got,
-		Result{Name: "address", Passed: false, Message: "provider openai is not supported yet"},
+		Result{Name: "address", Passed: false, Message: "provider whisper is not supported yet"},
 		Result{Name: "api_key", Passed: false, Message: "not run"},
 		Result{Name: "model", Passed: false, Message: "not run"},
 		Result{Name: "tool_call", Passed: false, Message: "not run"},
