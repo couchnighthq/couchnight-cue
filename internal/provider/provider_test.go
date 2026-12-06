@@ -116,3 +116,36 @@ func TestRedirectErrorFromNoRedirect(t *testing.T) {
 		t.Fatal("NoRedirect client follows redirects")
 	}
 }
+
+// The admin model route (#2, internal/admin) lists what ListModels returns;
+// these two cases cover the adapter side until that package is in this
+// branch's base.
+func TestListModelsForEachCloudProvider(t *testing.T) {
+	for _, kind := range cloudTypes {
+		t.Run(kind, func(t *testing.T) {
+			fake := fakecloud.New(kind, fakecloud.Options{Models: []string{"model-a", "model-b"}, Key: fakeKey})
+			defer fake.Close()
+			a, err := provider.New(cloudSettings(kind, fake.Address, fakeKey, "model-a"), fake.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := a.ListModels(context.Background())
+			if err != nil || len(got) != 2 || got[0].ID != "model-a" || got[1].ID != "model-b" {
+				t.Fatalf("ListModels = %v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestCustomWithoutModelListGivesEmptyList(t *testing.T) {
+	fake := fakecloud.New("custom", fakecloud.Options{NoModelList: true})
+	defer fake.Close()
+	a, err := provider.New(cloudSettings("custom", fake.Address, "", "local"), fake.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.ListModels(context.Background())
+	if err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("ListModels = %#v, %v, want an empty list and no error", got, err)
+	}
+}
