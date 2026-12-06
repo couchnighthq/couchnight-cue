@@ -94,20 +94,23 @@ const (
 // openState is a job's open-path working state. It changes only under the
 // store's lock (Store.Advance).
 type openState struct {
-	followUp  bool
-	phase     phase
-	roles     map[string]Source // step id to the candidate source it feeds
-	refStep   string            // step id of the named-title search
-	pool      map[Source][]Item
-	refItem   Item // the named title, once found
-	turns     []profilestore.Turn
-	mem       profilestore.Memory
-	loaded    bool // turns, mem and seen hold the profile's entry
-	seen      []string
-	genres    []string // genre names seen in this ask's results
-	remember  profilestore.Memory
-	forget    profilestore.Memory
-	notAGenre bool
+	followUp bool
+	phase    phase
+	roles    map[string]Source // step id to the candidate source it feeds
+	refStep  string            // step id of the named-title search
+	pool     map[Source][]Item
+	refItem  Item // the named title, once found
+	turns    []profilestore.Turn
+	mem      profilestore.Memory
+	loaded   bool // turns, mem and seen hold the profile's entry
+	// chattiness is the profile's saved level, set when the entry loads.
+	// "" means not loaded, not saved or not a known level; it reads as normal.
+	chattiness settings.Chattiness
+	seen       []string
+	genres     []string // genre names seen in this ask's results
+	remember   profilestore.Memory
+	forget     profilestore.Memory
+	notAGenre  bool
 }
 
 // Asker runs asks: exact titles and the open path. Routes call Start and
@@ -132,13 +135,6 @@ type Asker struct {
 
 // Wait blocks until no background work runs. Tests use it.
 func (a *Asker) Wait() { a.wg.Wait() }
-
-func (a *Asker) chattiness() settings.Chattiness {
-	if a.Settings == nil {
-		return settings.ChattinessNormal
-	}
-	return a.Settings.Settings().Chattiness
-}
 
 func (a *Asker) background(fn func()) {
 	a.wg.Add(1)
@@ -175,6 +171,7 @@ func (a *Asker) Start(ctx context.Context, o Owner, text, conversationID string)
 	thinking := false
 	_ = a.Jobs.Advance(o, job.ID, func(j *Job) error {
 		j.open.turns, j.open.mem, j.open.seen, j.open.loaded = turns, entry.Memory, entry.SeenGenres, true
+		j.open.chattiness = profileChattiness(entry)
 		thinking = j.status == StatusThinking
 		return nil
 	})
@@ -316,6 +313,23 @@ type jobView struct {
 	open    openState
 }
 
+// chattiness is the asking profile's chattiness. A profile whose entry did
+// not load, that never saved a level, or that holds an unknown one gets
+// normal.
+func (v jobView) chattiness() settings.Chattiness {
+	if v.open.chattiness == "" {
+		return settings.ChattinessNormal
+	}
+	return v.open.chattiness
+}
+
+// profileChattiness reads the chattiness saved in e, or "" when e holds none
+// or one Cue does not know.
+func profileChattiness(e profilestore.Entry) settings.Chattiness {
+	c, _ := settings.ParseChattiness(e.Behavior.Chattiness)
+	return c
+}
+
 func (a *Asker) view(o Owner, id string) (jobView, bool) {
 	var v jobView
 	err := a.Jobs.Advance(o, id, func(j *Job) error {
@@ -358,10 +372,12 @@ func (a *Asker) understand(o Owner, id string) {
 		ctx, cancel := a.profileCtx(v.ctx)
 		if e, err := a.Profiles.Load(ctx, o.UserID, o.ProfileID); err == nil {
 			v.open.mem, v.open.seen = e.Memory, e.SeenGenres
+			v.open.chattiness = profileChattiness(e)
 		}
 		cancel()
 		_ = a.Jobs.Advance(o, id, func(j *Job) error {
 			j.open.mem, j.open.seen, j.open.loaded = v.open.mem, v.open.seen, true
+			j.open.chattiness = v.open.chattiness
 			return nil
 		})
 	}
@@ -371,7 +387,7 @@ func (a *Asker) understand(o Owner, id string) {
 	err := errNoModel
 	if a.Model != nil {
 		ctx, cancel := a.modelCtx(v.ctx)
-		u, err = a.Model.Understand(ctx, v.text, v.open.turns, v.open.mem, list, a.chattiness())
+		u, err = a.Model.Understand(ctx, v.text, v.open.turns, v.open.mem, list, v.chattiness())
 		cancel()
 	}
 	if err != nil {
@@ -466,7 +482,7 @@ func (a *Asker) pick(o Owner, id string) {
 	}
 	cands := mergeCandidates(v.open.pool, v.open.refItem, v.filters)
 	_ = a.Jobs.Advance(o, id, func(j *Job) error { j.Candidates = cands; return nil })
-	ch := a.chattiness()
+	ch := v.chattiness()
 	if len(cands) == 0 {
 		a.finish(o, id, v, replyNothingFits, []Card{}, nil)
 		return
@@ -505,7 +521,7 @@ func (a *Asker) wordAnswer(o Owner, id string) {
 		return
 	}
 	pool := map[Source][]Item{SourceSearch: v.words}
-	cards := FallbackCards(mergeCandidates(pool, Item{}, Filters{AvoidGenres: v.open.mem.AvoidGenres}), Filters{AvoidGenres: v.open.mem.AvoidGenres}, a.chattiness())
+	cards := FallbackCards(mergeCandidates(pool, Item{}, Filters{AvoidGenres: v.open.mem.AvoidGenres}), Filters{AvoidGenres: v.open.mem.AvoidGenres}, v.chattiness())
 	if len(cards) == 0 {
 		a.finish(o, id, v, replyNothingFits, []Card{}, nil)
 		return

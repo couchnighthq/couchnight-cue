@@ -5,12 +5,17 @@
 // the plugin starts (Runtime.Configure) and each time the owner presses
 // Test connection (with the unsaved values):
 //
-//   - "settings": provider, address, api_key, cloud_private, chattiness.
+//   - "settings": provider, address, api_key, cloud_private.
 //   - "model": the model id, kept in its own entry so that Cue's own model
 //     page (a later change) can save it without writing the API key back.
 //
 // Parse never fails. A missing value, or one of the wrong type, takes the
 // field's default, so a bad saved value can never stop Cue from starting.
+//
+// Chattiness is not a plugin setting. Each profile sets its own in the
+// CouchNight app, and Cue keeps it in that profile's entry (package
+// profilestore). This package keeps only the Chattiness type and its names.
+// Parse ignores a "chattiness" value Silo still holds from an older Cue.
 package settings
 
 import (
@@ -37,7 +42,7 @@ const (
 // Chattiness is how much Cue says in its replies.
 type Chattiness string
 
-// The three chattiness levels the owner can pick. Brief means one short line
+// The three chattiness levels a profile can pick. Brief means one short line
 // per card and a one-sentence reply.
 const (
 	ChattinessBrief  Chattiness = "brief"
@@ -61,8 +66,16 @@ type Settings struct {
 	// CloudPrivate asks cloud providers not to keep or train on Cue's
 	// requests. A later change reads it.
 	CloudPrivate bool
-	// Chattiness is how much Cue says. A later change makes replies follow it.
-	Chattiness Chattiness
+}
+
+// ParseChattiness reports v as a level. It reports false for anything but
+// the three exact lowercase names.
+func ParseChattiness(v string) (Chattiness, bool) {
+	switch c := Chattiness(v); c {
+	case ChattinessBrief, ChattinessNormal, ChattinessChatty:
+		return c, true
+	}
+	return "", false
 }
 
 // Defaults returns the settings of a fresh install.
@@ -72,7 +85,6 @@ func Defaults() Settings {
 		Address:      DefaultAddress,
 		Model:        DefaultModel,
 		CloudPrivate: true,
-		Chattiness:   ChattinessNormal,
 	}
 }
 
@@ -113,12 +125,6 @@ func parseMaps(main, model map[string]any) Settings {
 	}
 	if v, ok := main["cloud_private"].(bool); ok {
 		s.CloudPrivate = v
-	}
-	if v, ok := main["chattiness"].(string); ok {
-		switch c := Chattiness(v); c {
-		case ChattinessBrief, ChattinessNormal, ChattinessChatty:
-			s.Chattiness = c
-		}
 	}
 	if v, ok := model["model"].(string); ok && strings.TrimSpace(v) != "" {
 		s.Model = strings.TrimSpace(v)

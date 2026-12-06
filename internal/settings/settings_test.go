@@ -26,7 +26,6 @@ func TestParseDefaultsAndValues(t *testing.T) {
 		APIKey:       "",
 		Model:        "gemma4:26b",
 		CloudPrivate: true,
-		Chattiness:   ChattinessNormal,
 	}
 	if got != want {
 		t.Fatalf("Parse(nil) = %+v, want %+v", got, want)
@@ -38,7 +37,6 @@ func TestParseDefaultsAndValues(t *testing.T) {
 			"address":       "https://ollama.example.test",
 			"api_key":       "sk-secret",
 			"cloud_private": false,
-			"chattiness":    "brief",
 		}),
 		entry(t, ModelEntryKey, map[string]any{"model": "qwen3:32b"}),
 	})
@@ -48,15 +46,21 @@ func TestParseDefaultsAndValues(t *testing.T) {
 		APIKey:       "sk-secret",
 		Model:        "qwen3:32b",
 		CloudPrivate: false,
-		Chattiness:   ChattinessBrief,
 	}
 	if got != want {
 		t.Fatalf("Parse(saved) = %+v, want %+v", got, want)
 	}
+}
 
-	got = Parse([]*pluginv1.ConfigEntry{entry(t, EntryKey, map[string]any{"chattiness": "chatty"})})
-	if got.Chattiness != ChattinessChatty {
-		t.Fatalf("chattiness = %q, want chatty", got.Chattiness)
+// Chattiness is a per-profile setting now. A value Silo still holds in the
+// "settings" entry from before is ignored.
+func TestParseIgnoresChattiness(t *testing.T) {
+	without := map[string]any{"provider": "ollama", "address": "https://ollama.example.test"}
+	with := map[string]any{"provider": "ollama", "address": "https://ollama.example.test", "chattiness": "brief"}
+	got := Parse([]*pluginv1.ConfigEntry{entry(t, EntryKey, with)})
+	want := Parse([]*pluginv1.ConfigEntry{entry(t, EntryKey, without)})
+	if got != want {
+		t.Fatalf("Parse(with chattiness) = %+v, want %+v", got, want)
 	}
 }
 
@@ -67,7 +71,6 @@ func TestParseBadValuesFallBack(t *testing.T) {
 			"address":       true,
 			"api_key":       []any{"x"},
 			"cloud_private": "yes",
-			"chattiness":    "loud",
 		}),
 		entry(t, ModelEntryKey, map[string]any{"model": 7.0}),
 		nil,
@@ -94,7 +97,7 @@ func TestParseBadValuesFallBack(t *testing.T) {
 
 	var h Holder
 	err := h.Configure(context.Background(), []*pluginv1.ConfigEntry{
-		entry(t, EntryKey, map[string]any{"chattiness": 3.0, "address": nil}),
+		entry(t, EntryKey, map[string]any{"address": nil}),
 		entry(t, ModelEntryKey, map[string]any{"model": map[string]any{"x": 1.0}}),
 	})
 	if err != nil {
