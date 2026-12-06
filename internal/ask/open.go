@@ -16,8 +16,8 @@ import (
 
 // The open path answers an ask that is not an exact title.
 //
-// A new ask starts with #3's word search (round 1). When that finds no exact
-// match, Cue keeps the items, shows "thinking", and in the background asks
+// A new ask starts with the exact-title word search (match.go, round 1).
+// When that finds no exact match, Cue keeps the items, shows "thinking", and in the background asks
 // the model to read the ask (understand). Its filters lead to a candidate
 // round: search_catalog for the model's search text, for_you, watch_tonight,
 // and a search for a named title ("like Arcane"). When that search finds the
@@ -35,8 +35,10 @@ import (
 // DefaultModelTimeout is the limit on each model call.
 const DefaultModelTimeout = 30 * time.Second
 
-// saveTimeout is the limit on saving the profile's entry at the end of an ask.
-const saveTimeout = 5 * time.Second
+// DefaultProfileTimeout is the limit on each read or save of the profile's
+// entry from the background work, so a stuck instance-state call cannot keep
+// an ask thinking until it expires.
+const DefaultProfileTimeout = 5 * time.Second
 
 // Fixed replies of the open path.
 const (
@@ -121,6 +123,9 @@ type Asker struct {
 	Settings *settings.Holder
 	// ModelTimeout is the limit on each model call; 0 means DefaultModelTimeout.
 	ModelTimeout time.Duration
+	// ProfileTimeout is the limit on each background read or save of the
+	// profile's entry; 0 means DefaultProfileTimeout.
+	ProfileTimeout time.Duration
 
 	wg sync.WaitGroup
 }
@@ -324,6 +329,14 @@ func (a *Asker) view(o Owner, id string) (jobView, bool) {
 	return v, err == nil
 }
 
+func (a *Asker) profileCtx(parent context.Context) (context.Context, context.CancelFunc) {
+	d := a.ProfileTimeout
+	if d <= 0 {
+		d = DefaultProfileTimeout
+	}
+	return context.WithTimeout(parent, d)
+}
+
 func (a *Asker) modelCtx(parent context.Context) (context.Context, context.CancelFunc) {
 	d := a.ModelTimeout
 	if d <= 0 {
@@ -342,9 +355,11 @@ func (a *Asker) understand(o Owner, id string) {
 	}
 	if !v.open.loaded && a.Profiles != nil {
 		// A new conversation has no turns; only memory and seen genres count.
-		if e, err := a.Profiles.Load(v.ctx, o.UserID, o.ProfileID); err == nil {
+		ctx, cancel := a.profileCtx(v.ctx)
+		if e, err := a.Profiles.Load(ctx, o.UserID, o.ProfileID); err == nil {
 			v.open.mem, v.open.seen = e.Memory, e.SeenGenres
 		}
+		cancel()
 		_ = a.Jobs.Advance(o, id, func(j *Job) error {
 			j.open.mem, j.open.seen, j.open.loaded = v.open.mem, v.open.seen, true
 			return nil
@@ -507,7 +522,7 @@ func (a *Asker) finish(o Owner, id string, v jobView, reply string, cards []Card
 		for _, c := range cards {
 			turn.Cards = append(turn.Cards, profilestore.CardRef{ItemID: c.ItemID, Title: c.Title})
 		}
-		ctx, cancel := context.WithTimeout(v.ctx, saveTimeout)
+		ctx, cancel := a.profileCtx(v.ctx)
 		_ = a.Profiles.Update(ctx, o.UserID, o.ProfileID, func(e *profilestore.Entry) {
 			e.Memory.Apply(v.open.remember, v.open.forget)
 			e.AddSeenGenres(v.open.genres)
