@@ -24,6 +24,6 @@ Silo answers 401 to a caller who is not signed in and 403 to a signed-in non-adm
 
 | Method and path | Access | What it does |
 |---|---|---|
-| `GET /v1/admin/models` | admin | Lists the saved provider's chat models within 8 seconds as `{"success", "message", "models": [{"id"}]}`, sorted, the shape Silo's own AI provider model list uses. A provider that lists none gives `success: true` and `models: []`. A failure gives `success: false` and Cue's own message, never the provider's text. |
-| `PUT /v1/admin/model` | admin | Body `{"model": "qwen3:32b"}`; the model is trimmed and must be 1 to 200 characters. Cue writes exactly `{"model": ...}` to the Silo settings entry `model`, switches its running model, runs the four configuration checks within 8 seconds and answers `{"model", "checks": [{"name", "passed", "message"}]}`. Sending the same model again only reruns the checks. Errors: 400 `bad_body`, `model_required` or `model_too_long`; 502 `save_failed` when Silo did not store the entry. |
-| `GET /admin/model/` | admin | The model page, listed in Silo's admin menu as "Cue model". `text/html; charset=utf-8`, `Cache-Control: no-store`. Its script sends `PUT` to the relative `../../v1/admin/model`. |
+| `GET /v1/admin/models` | admin | Lists the saved provider's chat models within 8 seconds as `{"success", "message", "options": [{"value", "label"}]}`, sorted, with the model id as both `value` and `label`. This is the live-options shape CouchNight web's plugin settings form reads for the Model dropdown (couchnighthq/couchnight-web#10). A provider that lists none gives `success: true`, `options: []` and "The provider lists no chat models. Type the model name instead." A failure gives `success: false` and Cue's own message, never the provider's text. |
+
+Every route request, whatever its path, also starts a background load of the saved model when the provider has not loaded it (see `internal/warm` and the README's "Loading the model").
