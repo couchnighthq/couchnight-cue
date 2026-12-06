@@ -401,3 +401,60 @@ func TestAskAnswersWhenSaveFails(t *testing.T) {
 		t.Fatalf("at the key limit: %s with %d keys, want cards and only profile B's key", r.raw, h.state.Keys())
 	}
 }
+
+// understandNoHorror reads an ask with "no horror" as a one-off avoid, and
+// any other ask as understandFunny does.
+func understandNoHorror(askText string, u map[string]any) map[string]any {
+	f := understandFunny(askText, u)
+	if strings.Contains(strings.ToLower(askText), "no horror") {
+		f["avoid_genres"] = []any{"Horror"}
+	}
+	return f
+}
+
+// savedEntry returns who's saved profile entry.
+func (h *harness) savedEntry(who viewer) profilestore.Entry {
+	h.t.Helper()
+	var e profilestore.Entry
+	if raw := h.state.Value(profilestore.Key(who.userID, who.profileID)); len(raw) > 0 {
+		if err := json.Unmarshal(raw, &e); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	return e
+}
+
+func TestChatAvoidLastsForConversation(t *testing.T) {
+	h := newHarness(t)
+	h.script(understandNoHorror, "h1")
+	first := h.askFunny(profileA, "something funny, no horror", "")
+	if got := ids(cardList(t, first)); slices.Contains(got, "h1") || len(got) == 0 {
+		t.Fatalf("cards = %v, want some and no horror", got)
+	}
+	conv := first.body["conversation_id"].(string)
+
+	// The follow-up's reading leaves Horror out of avoid_genres; the chat
+	// still avoids it.
+	r := h.askFunny(profileA, "Shorter", conv)
+	if got := ids(cardList(t, r)); slices.Contains(got, "h1") || len(got) == 0 {
+		t.Fatalf("follow-up cards = %v, want some and no horror", got)
+	}
+	if m := h.savedEntry(profileA).Memory; len(m.AvoidGenres) != 0 {
+		t.Fatalf("memory = %+v, want nothing saved for a one-off avoid", m)
+	}
+	r = h.askFunny(profileA, "something to watch tonight", "")
+	if got := ids(cardList(t, r)); !slices.Contains(got, "h1") {
+		t.Fatalf("new conversation cards = %v, want the horror title h1", got)
+	}
+}
+
+func TestDegreeRemovesNoTitle(t *testing.T) {
+	h := newHarness(t)
+	h.script(func(string, map[string]any) map[string]any {
+		return map[string]any{"query": "funny", "mood": "not too scary"}
+	}, "h1")
+	r := h.askFunny(profileA, "something not too scary", "")
+	if got := ids(cardList(t, r)); !slices.Contains(got, "h1") {
+		t.Fatalf("cards = %v, want the horror title h1: a degree removes no title", got)
+	}
+}

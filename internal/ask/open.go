@@ -114,6 +114,10 @@ type openState struct {
 	askedRequests bool
 	requestStatus Result
 	requestSearch Result
+	// conv is the conversation's saved state when the ask started; empty for
+	// a new conversation. change is what this ask changes in it (avoid.go).
+	conv   profilestore.Conversation
+	change chatChange
 }
 
 // Asker runs asks: exact titles and the open path. Routes call Start and
@@ -174,13 +178,15 @@ func (a *Asker) Start(ctx context.Context, o Owner, text, conversationID string)
 	if err != nil {
 		return nil, err
 	}
-	turns := entry.Conversation(conversationID).Turns
+	conv := *entry.Conversation(conversationID)
+	turns := conv.Turns
 	if len(turns) > maxRememberedTurns {
 		turns = turns[len(turns)-maxRememberedTurns:]
 	}
 	thinking := false
 	_ = a.Jobs.Advance(o, job.ID, func(j *Job) error {
 		j.open.turns, j.open.mem, j.open.seen, j.open.loaded = turns, entry.Memory, entry.SeenGenres, true
+		j.open.conv = conv
 		thinking = j.status == StatusThinking
 		return nil
 	})
@@ -421,8 +427,9 @@ func (a *Asker) understand(o Owner, id string) {
 	f.Query = strings.TrimSpace(f.Query)
 	f.ReferenceTitle = strings.TrimSpace(f.ReferenceTitle)
 	f.RuntimeMin, f.RuntimeMax = max(f.RuntimeMin, 0), max(f.RuntimeMax, 0)
-	f.AvoidGenres, _ = KeepGenres(f.AvoidGenres, list)
-	f.Genres, _ = KeepGenres(f.Genres, list)
+	said, _ := KeepGenres(f.AvoidGenres, list)
+	wants, _ := KeepGenres(f.Genres, list)
+	f.Genres = wants
 	var remember, forget profilestore.Memory
 	var d1, d2 bool
 	remember.AvoidGenres, d1 = KeepGenres(u.Remember.AvoidGenres, list)
@@ -432,12 +439,17 @@ func (a *Asker) understand(o Owner, id string) {
 	mem := v.open.mem
 	mem.AvoidGenres, mem.Likes = slices.Clone(mem.AvoidGenres), slices.Clone(mem.Likes)
 	mem.Apply(remember, forget)
-	f.AvoidGenres = addNew(f.AvoidGenres, mem.AvoidGenres)
-	f.Genres = addNew(f.Genres, mem.Likes)
+	// The hard list: remembered, this chat's and this ask's avoids, minus
+	// what the ask wants (avoid.go). A forgotten genre leaves the chat's
+	// avoids at once.
+	chat := profilestore.RemoveNames(v.open.conv.Avoid, forget.AvoidGenres)
+	f.AvoidGenres, _ = Avoids(mem.AvoidGenres, chat, said, wants)
+	f.Genres = addNew(slices.Clone(wants), mem.Likes)
 
 	_ = a.Jobs.Advance(o, id, func(j *Job) error {
 		j.Filters = f
 		j.open.remember, j.open.forget = remember, forget
+		j.open.change = chatChange{avoid: said, wants: wants, forget: forget}
 		j.open.notAGenre = u.NotAGenre || d1 || d2
 		j.round++
 		j.open.phase = phaseCandidate
@@ -537,14 +549,14 @@ func (a *Asker) pick(o Owner, id string) {
 }
 
 // wordAnswer ends an ask the model could not read: up to MaxCards word
-// search results, minus the profile's remembered genres to avoid. The same
-// list of genres to avoid applies to the Request cards.
+// search results, minus the profile's remembered genres to avoid and the
+// chat's avoids. The same list applies to the Request cards.
 func (a *Asker) wordAnswer(o Owner, id string) {
 	v, ok := a.view(o, id)
 	if !ok {
 		return
 	}
-	v.filters = Filters{AvoidGenres: slices.Clone(v.open.mem.AvoidGenres)}
+	v.filters = Filters{AvoidGenres: addNew(slices.Clone(v.open.mem.AvoidGenres), v.open.conv.Avoid)}
 	pool := map[Source][]Item{SourceSearch: v.words}
 	cards := FallbackCards(mergeCandidates(pool, Item{}, v.filters), v.filters, a.chattiness())
 	if len(cards) == 0 {
@@ -569,6 +581,7 @@ func (a *Asker) finish(o Owner, id string, v jobView, reply string, cards []Card
 			e.Memory.Apply(v.open.remember, v.open.forget)
 			e.AddSeenGenres(v.open.genres)
 			e.AddTurn(v.conv, turn)
+			v.open.change.apply(e, e.Conversation(v.conv))
 		})
 		cancel()
 	}
