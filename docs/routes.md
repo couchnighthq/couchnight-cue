@@ -29,6 +29,7 @@ All routes use Silo access `authenticated`: any signed-in account. Each has Silo
 | `POST /v1/asks` | a profile | `{text, conversation_id?}` | 202 `{"ask_id": "…"}` |
 | `GET /v1/asks/{ask_id}` | the profile that asked | none | 200, the ask (below) |
 | `POST /v1/asks/{ask_id}/results` | the profile that asked | `{round, results[]}` | 202 `{}`; the app goes back to polling |
+| `POST /v1/request-outcomes` | a profile | `{conversation_id, media_type, tmdb_id, silo_status, silo_state?, silo_problem_type?}` | 200 `{outcome, reason?, reply}` (below) |
 
 `GET /` is the manifest's one navigable user route, labelled "Cue". Silo lists a plugin to signed-in profiles only when it has a user setting or such a route, so this page is what makes Silo list Cue in `listPluginSettings` and makes the web show a "Cue" sidebar link.
 
@@ -82,12 +83,12 @@ A step is `{step_id, kind, params}`. The app runs it with its own signed-in Silo
 | `request_status` | `getRequestStatus` | `{may_request}` |
 | `search_request_media` | `searchRequestMedia` with `params.query` | `items[]` with `tmdb_id`, `media_type` and any active request's `state` |
 
-Cue asks for `search_catalog`, `for_you`, `watch_tonight` and `similar` so far; a later change adds the request kinds.
+Cue sends `request_status` with empty `params`, and `search_request_media` with the title the ask names in `params.query`.
 
 - A result is `{step_id, ok, items[]?, may_request?, error?}`. The app sends `ok: false` with `error: "unsupported_step"` for a kind it does not know, or `error: "silo_error"` when Silo failed.
-- An item is `{item_id?, tmdb_id?, media_type, title, year, runtime_minutes, rating, genres[], overview, poster_url, request_state?}`.
+- An item is `{item_id?, tmdb_id?, media_type, title, year, runtime_minutes, rating, genres[], overview, poster_url, request_state?, requestable?, not_requestable_reason?}`. In a `search_request_media` item, `request_state` is Silo's state of an active request (`pending`, `approved` or `processing`), and `requestable` and `not_requestable_reason` are Silo's, as the search result gives them.
 - A card is `{kind: "play" | "request", item_id?, tmdb_id?, media_type, title, year, runtime_minutes, rating, poster_url, reason, request_state?}`.
-- Cue ignores a result whose `step_id` it did not ask for. When no step it asked for comes back `ok: true`, the ask ends `failed` with "I couldn't search your library just now. Try again."
+- Cue ignores a result whose `step_id` it did not ask for. When no library step it asked for comes back `ok: true`, the ask ends `failed` with "I couldn't search your library just now. Try again." The request steps do not count here.
 
 ### How Cue answers an exact title
 
@@ -115,6 +116,39 @@ Each model call has its own 30 second limit. When the model is unreachable, too 
 - When only picking failed, the cards are the first 6 checked candidates, each with the reason for its source: "Matches the words you typed.", "Similar to <title>.", "On your Watch Tonight list." or "Recommended for you."
 - When no candidate passes the filters, the ask ends with no cards and "Nothing in your library fits that right now."
 - When every candidate step fails, the ask ends `failed` with the retry reply.
+
+### Request cards
+
+A Request card (`kind: "request"`) offers a title the library lacks. Silo decides whether the profile may request and whether a request needs the owner's approval; Cue holds no request settings.
+
+1. When round 1 finds no exact library title, round 2 also holds `request_status` and `search_request_media` for the title the ask names (the text without quotes or a leading "play"). Round 2 is the one round every path has free. When the model cannot read the ask, round 2 holds only these two steps, and the word-search answer follows.
+2. A follow-up gets no request steps: "shorter" narrows an earlier answer and is no title.
+3. Cue makes no Request card unless `request_status` came back `ok` with `may_request: true`. A failed or unsupported step means "may not request".
+4. Cue skips items with an `item_id` (the library has them), items without a `tmdb_id`, and items with `requestable: false` unless they have an active request. When the account has used up its requests (`not_requestable_reason: quota_exceeded`), the reply starts "You've used up your requests for now."
+5. A title that exactly matches the ask, by the rule for exact titles above, gets a Request card before the library cards. Other titles get Request cards only when no library card is left. At most 3 Request cards are shown, in Silo's order, and the whole answer holds at most 6 cards.
+6. Cue applies no runtime limit to Request cards: Silo's request search gives no runtime.
+7. The reason is "Not in your library yet. You can request it." A title with an active request gets `request_state` instead of a Request button: `pending` gives `waiting_for_approval`, and `approved` or `processing` give `requested`. Its reason is "Not in your library yet. It has already been requested."
+8. The reply starts with `"<title>" isn't in your library yet, but you can request it.` for an exact match, or is "Nothing in your library fits, but you can request one of these." when only Request cards remain.
+
+### A request outcome
+
+The app calls Silo's `createRequest` itself and posts Silo's answer to `POST /v1/request-outcomes`. `silo_problem_type` is the last segment of the `type` in Silo's error body. Cue calls neither Silo nor the model for this route.
+
+| Silo answer | `outcome` | `reason` | `reply` |
+|---|---|---|---|
+| 2xx, `silo_state: pending` | `waiting_for_approval` | none | "Sent. It's waiting for approval." |
+| any other 2xx | `requested` | none | "Sent. It's been requested." |
+| 403 `permission_denied` | `not_allowed` | `requests_off` | "Requests are off for this profile." |
+| 409 `capability_disabled` | `not_allowed` | `requests_off` | "Requests are off for this profile." |
+| 409 `conflict` | `not_allowed` | `already_requested` | "That title has already been requested." |
+| 429 `rate_limited` | `not_allowed` | `quota_exceeded` | "You've used up your requests for now." |
+| anything else | `not_allowed` | `failed` | "The request didn't go through. Try again later." |
+
+Silo also answers 409 `conflict` for a title already in the library. Cue never offers a Request card for one, so the conflict nearly always means someone requested the title in between. The reply names no title, because the body carries none.
+
+Cue adds the reply as one turn to the conversation when the profile's entry holds `conversation_id`. A missing, expired or unknown id, or another profile's, still gets the answer, and Cue writes nothing.
+
+### Follow-ups
 
 A follow-up (`conversation_id` of a conversation the profile holds) skips the word search: the ask starts `thinking`, and the model sees the conversation's recent turns. When the model fails, Cue asks one `search_catalog` round for the text and answers from it as above.
 
