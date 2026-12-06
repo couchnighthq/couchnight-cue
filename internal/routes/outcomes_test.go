@@ -67,6 +67,7 @@ func TestOutcomeReasons(t *testing.T) {
 		{400, "validation_failed", "failed"},
 		{503, "dependency_unavailable", "failed"},
 		{403, "conflict", "failed"},
+		{409, "https://silo.example/problems/conflict", "already_requested"},
 	} {
 		outcome, reason := Outcome(RequestOutcomeIn{SiloStatus: c.status, SiloProblemType: c.prob})
 		if outcome != "not_allowed" || reason != c.want {

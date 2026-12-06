@@ -304,3 +304,18 @@ func TestRequestStateOnCards(t *testing.T) {
 		t.Fatalf("cards = %+v, want no request_state and the plain reason", cards)
 	}
 }
+
+func TestAnswerKeepsAtMostMaxCards(t *testing.T) {
+	var lib []Card
+	for i := range MaxCards {
+		lib = append(lib, Card{Kind: CardPlay, ItemID: string(rune('a' + i))})
+	}
+	o := openState{askedRequests: true, requestStatus: mayRequest(true), requestSearch: Result{OK: true, Items: []Item{toRequest(1, missingTitle)}}}
+	reply, cards := withRequests(o, missingTitle, "Here.", lib)
+	if len(cards) != MaxCards || cards[0].Kind != CardRequest || cards[MaxCards-1].ItemID != "e" {
+		t.Fatalf("cards = %+v, want the Request card and the first 5 library cards", cards)
+	}
+	if !strings.HasSuffix(reply, " Here.") {
+		t.Fatalf("reply = %q, want the request sentence before the library reply", reply)
+	}
+}
