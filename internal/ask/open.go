@@ -133,6 +133,22 @@ type Asker struct {
 // Wait blocks until no background work runs. Tests use it.
 func (a *Asker) Wait() { a.wg.Wait() }
 
+// private reports whether the running provider is cloud with cloud_private
+// on, so the model must not see the profile's memory or viewing history
+// (private.go).
+func (a *Asker) private() bool {
+	return a.Settings != nil && a.Settings.Settings().PrivateCloud()
+}
+
+// model returns the model for one call: a.Model, wrapped in Private with the
+// profile's memory when private() holds.
+func (a *Asker) model(mem profilestore.Memory) Model {
+	if a.private() {
+		return Private(a.Model, mem)
+	}
+	return a.Model
+}
+
 func (a *Asker) chattiness() settings.Chattiness {
 	if a.Settings == nil {
 		return settings.ChattinessNormal
@@ -365,13 +381,19 @@ func (a *Asker) understand(o Owner, id string) {
 			return nil
 		})
 	}
+	private := a.private()
 	list := GenreList(v.open.seen, v.open.genres)
+	if private {
+		// The genre names Cue saw in the profile's earlier results are kept
+		// in its entry; a private cloud ask uses only this ask's names.
+		list = GenreList(v.open.genres)
+	}
 
 	var u Understanding
 	err := errNoModel
 	if a.Model != nil {
 		ctx, cancel := a.modelCtx(v.ctx)
-		u, err = a.Model.Understand(ctx, v.text, v.open.turns, v.open.mem, list, a.chattiness())
+		u, err = a.model(v.open.mem).Understand(ctx, v.text, v.open.turns, v.open.mem, list, a.chattiness())
 		cancel()
 	}
 	if err != nil {
@@ -424,10 +446,18 @@ func (a *Asker) understand(o Owner, id string) {
 		if f.Query != "" {
 			add("search", KindSearchCatalog, SourceSearch, map[string]any{"query": f.Query})
 		}
-		add("for-you", KindForYou, SourceForYou, map[string]any{})
-		add("watch-tonight", KindWatchTonight, SourceWatchTonight, map[string]any{})
+		if !private {
+			// CloudPrivateSkips: Silo builds both from the viewing history.
+			add("for-you", KindForYou, SourceForYou, map[string]any{})
+			add("watch-tonight", KindWatchTonight, SourceWatchTonight, map[string]any{})
+		}
 		if f.ReferenceTitle != "" {
 			j.open.refStep = add("reference", KindSearchCatalog, "", map[string]any{"query": f.ReferenceTitle})
+		}
+		if len(j.steps) == 0 {
+			// A private cloud ask the model gave no search text still needs
+			// candidates: search the words the person typed.
+			add("search", KindSearchCatalog, SourceSearch, map[string]any{"query": strings.TrimSpace(j.text)})
 		}
 		j.status = StatusNeedsSteps
 		return nil
@@ -475,7 +505,7 @@ func (a *Asker) pick(o Owner, id string) {
 	err := errNoModel
 	if a.Model != nil {
 		ctx, cancel := a.modelCtx(v.ctx)
-		res, err = a.Model.Pick(ctx, v.text, v.filters, cands, ch)
+		res, err = a.model(v.open.mem).Pick(ctx, v.text, v.filters, cands, ch)
 		cancel()
 	}
 	var reply string
