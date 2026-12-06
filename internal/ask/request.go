@@ -91,13 +91,21 @@ func isRequestStep(id string) bool {
 // card (libraryCards == 0). At most MaxRequestCards are returned, in Silo's
 // order. Cue applies no runtime limit: Silo's request search has no runtime.
 //
+// avoid is the ask's hard list of genres to avoid, the same list the library
+// cards meet. A title that exactly matches the ask keeps its card whatever
+// its genres, because the person named it. Any other title is skipped when it
+// carries an avoided genre (each movie genre's TV pair included, as for
+// library cards), or when avoid is set and the title has no genres: Silo's
+// request search sends none, so Cue cannot tell that the title is safe.
+//
 // prefix is "" when there are no cards, except that a title dropped for a
 // used-up quota gives "You've used up your requests for now."
-func RequestCards(cleanedAsk string, status, search Result, libraryCards int) (cards []Card, prefix string) {
+func RequestCards(cleanedAsk string, status, search Result, libraryCards int, avoid []string) (cards []Card, prefix string) {
 	if !status.OK || status.MayRequest == nil || !*status.MayRequest || !search.OK {
 		return nil, ""
 	}
 	key := matchKey(cleanedAsk)
+	avoidNames := avoidSet(avoid)
 	var exact, loose []Card
 	quota := false
 	seen := map[string]bool{}
@@ -110,6 +118,9 @@ func RequestCards(cleanedAsk string, status, search Result, libraryCards int) (c
 			continue
 		}
 		isExact := key != "" && matchKey(it.Title) == key
+		if !isExact && len(avoidNames) > 0 && (len(it.Genres) == 0 || !passes(it, Filters{}, avoidNames)) {
+			continue
+		}
 		state := requestStateFromSilo(it.RequestState)
 		if it.Requestable != nil && !*it.Requestable && state == "" {
 			if it.NotRequestableReason == notRequestableQuota && (isExact || libraryCards == 0) {
@@ -180,12 +191,13 @@ func requestStateFromSilo(state string) string {
 // withRequests puts the Request cards before the library cards and their
 // sentence before reply. The library cards are cut so the answer holds at
 // most MaxCards. When only Request cards remain, their sentence is the
-// whole reply, since it already says the library has nothing.
-func withRequests(o openState, cleanedAsk, reply string, cards []Card) (string, []Card) {
+// whole reply, since it already says the library has nothing. avoid is the
+// hard list of genres to avoid that RequestCards applies.
+func withRequests(o openState, cleanedAsk, reply string, cards []Card, avoid []string) (string, []Card) {
 	if !o.askedRequests {
 		return reply, cards
 	}
-	req, prefix := RequestCards(cleanedAsk, o.requestStatus, o.requestSearch, len(cards))
+	req, prefix := RequestCards(cleanedAsk, o.requestStatus, o.requestSearch, len(cards), avoid)
 	if len(cards)+len(req) > MaxCards {
 		cards = cards[:MaxCards-len(req)]
 	}

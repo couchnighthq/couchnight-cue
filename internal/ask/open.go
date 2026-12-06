@@ -537,14 +537,16 @@ func (a *Asker) pick(o Owner, id string) {
 }
 
 // wordAnswer ends an ask the model could not read: up to MaxCards word
-// search results, minus the profile's remembered genres to avoid.
+// search results, minus the profile's remembered genres to avoid. The same
+// list of genres to avoid applies to the Request cards.
 func (a *Asker) wordAnswer(o Owner, id string) {
 	v, ok := a.view(o, id)
 	if !ok {
 		return
 	}
+	v.filters = Filters{AvoidGenres: slices.Clone(v.open.mem.AvoidGenres)}
 	pool := map[Source][]Item{SourceSearch: v.words}
-	cards := FallbackCards(mergeCandidates(pool, Item{}, Filters{AvoidGenres: v.open.mem.AvoidGenres}), Filters{AvoidGenres: v.open.mem.AvoidGenres}, a.chattiness())
+	cards := FallbackCards(mergeCandidates(pool, Item{}, v.filters), v.filters, a.chattiness())
 	if len(cards) == 0 {
 		a.finish(o, id, v, replyNothingFits, []Card{}, nil)
 		return
@@ -555,7 +557,7 @@ func (a *Asker) wordAnswer(o Owner, id string) {
 // finish saves the turn, the stated preferences and the seen genres in the
 // profile's entry, then ends the ask. A failed save still ends the ask.
 func (a *Asker) finish(o Owner, id string, v jobView, reply string, cards []Card, chips []string) {
-	reply, cards = withRequests(v.open, cleanedAsk(v.text), reply, cards)
+	reply, cards = withRequests(v.open, cleanedAsk(v.text), reply, cards, v.filters.AvoidGenres)
 	if a.Profiles != nil {
 		filters, _ := json.Marshal(v.filters)
 		turn := profilestore.Turn{At: a.Profiles.Now(), Ask: v.text, Filters: filters, Reply: reply, Cards: []profilestore.CardRef{}}
