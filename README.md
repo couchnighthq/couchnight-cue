@@ -86,7 +86,9 @@ Later changes add to this layout and do not rename it.
 | `internal/provider/adapters` | loads every adapter; every package that calls `provider.New` imports it |
 | `internal/provider/fakeollama` | a fake Ollama server for tests |
 | `internal/check` | the configuration check: `Run`, `Result`, `Report`, `Server` |
-| `internal/routes` | `Router`, which later changes register their web routes on |
+| `internal/routes` | `Router`, which later changes register their web routes on; the status, ask and results routes (`RegisterAsk`) and the "What Cue can do" page (`RegisterPage`) |
+| `internal/ask` | ask jobs (`Store`), exact-title matching, and the step, result and card types of the route contract |
+| `internal/testkit/outbound` | the outbound-request recorder: route tests fail when Cue calls Silo or sends a Silo credential |
 | `internal/admin` | the admin route that lists the provider's chat models |
 | `internal/warm` | loads the saved model in the background on each route request |
 

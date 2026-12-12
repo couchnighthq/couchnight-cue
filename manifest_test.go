@@ -172,7 +172,9 @@ func TestManifestDeclaresModelsRoute(t *testing.T) {
 		if r.GetPath() == "/v1/admin/model" || r.GetPath() == "/admin/model/" {
 			t.Fatalf("route %q still declares %s %s; the model page is gone", r.GetId(), r.GetMethod(), r.GetPath())
 		}
-		if r.GetNavigable() || r.GetNavigationKind() != "" || r.GetNavigationLabel() != "" {
+		// The Cue page is a user menu entry (TestManifestDeclaresRoutes);
+		// any other menu entry would put Cue in Silo's admin menu.
+		if r.GetNavigationKind() != "user" && (r.GetNavigable() || r.GetNavigationKind() != "" || r.GetNavigationLabel() != "") {
 			t.Fatalf("route %q has an admin menu entry; Cue declares none", r.GetId())
 		}
 		if r.GetId() == "admin-models" {
@@ -181,5 +183,36 @@ func TestManifestDeclaresModelsRoute(t *testing.T) {
 	}
 	if models == nil || models.GetMethod() != "GET" || models.GetPath() != "/v1/admin/models" || models.GetAccess() != "admin" {
 		t.Fatalf("admin-models = %v, want GET /v1/admin/models with access admin", models)
+	}
+}
+
+func TestManifestDeclaresRoutes(t *testing.T) {
+	m, err := manifest.Load(manifestJSON)
+	if err != nil {
+		t.Fatalf("manifest.Load: %v", err)
+	}
+	routes := map[string]*pluginv1.HttpRouteDescriptor{}
+	for _, r := range m.GetHttpRoutes() {
+		routes[r.GetMethod()+" "+r.GetPath()] = r
+	}
+	// Later changes add routes; these five must stay.
+	for _, key := range []string{"GET /", "GET /v1/status", "POST /v1/asks", "GET /v1/asks/*", "POST /v1/asks/*"} {
+		r := routes[key]
+		if r == nil {
+			t.Fatalf("manifest has no route %q", key)
+		}
+		if r.GetAccess() != "authenticated" {
+			t.Fatalf("%s access = %q, want authenticated", key, r.GetAccess())
+		}
+		if r.GetId() == "" {
+			t.Fatalf("%s has no id", key)
+		}
+		if key != "GET /" && r.GetNavigable() {
+			t.Fatalf("%s is navigable; only the user page is", key)
+		}
+	}
+	page := routes["GET /"]
+	if !page.GetNavigable() || page.GetNavigationKind() != "user" || page.GetNavigationLabel() != "Cue" {
+		t.Fatalf("GET / = %v, want a navigable user page labelled Cue", page)
 	}
 }
