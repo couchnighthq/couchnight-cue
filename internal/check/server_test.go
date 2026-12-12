@@ -34,8 +34,7 @@ func TestServerUsesStagedConfig(t *testing.T) {
 	}
 
 	staged := []*pluginv1.ConfigEntry{
-		configEntry(t, settings.EntryKey, map[string]any{"address": fake.URL}),
-		configEntry(t, settings.ModelEntryKey, map[string]any{"model": "qwen3:32b"}),
+		configEntry(t, settings.EntryKey, map[string]any{"address": fake.URL, "model": "qwen3:32b"}),
 	}
 	resp, err := srv.TestConfiguration(context.Background(), &pluginv1.TestConfigurationRequest{Config: staged})
 	if err != nil {
@@ -46,7 +45,7 @@ func TestServerUsesStagedConfig(t *testing.T) {
 	}
 
 	// The same address with the default model, which the fake lacks, fails.
-	staged = staged[:1]
+	staged = []*pluginv1.ConfigEntry{configEntry(t, settings.EntryKey, map[string]any{"address": fake.URL})}
 	resp, err = srv.TestConfiguration(context.Background(), &pluginv1.TestConfigurationRequest{Config: staged})
 	if err != nil {
 		t.Fatalf("TestConfiguration error %v", err)
@@ -61,8 +60,7 @@ func TestServerUsesStagedConfig(t *testing.T) {
 	srv.Timeout = 200 * time.Millisecond
 	start := time.Now()
 	resp, err = srv.TestConfiguration(context.Background(), &pluginv1.TestConfigurationRequest{Config: []*pluginv1.ConfigEntry{
-		configEntry(t, settings.EntryKey, map[string]any{"address": slow.URL}),
-		configEntry(t, settings.ModelEntryKey, map[string]any{"model": "qwen3:32b"}),
+		configEntry(t, settings.EntryKey, map[string]any{"address": slow.URL, "model": "qwen3:32b"}),
 	}})
 	if err != nil {
 		t.Fatal(err)

@@ -20,7 +20,7 @@ Profile ids repeat across accounts, so Cue keys anything per profile by account 
 
 ## Routes
 
-All routes use Silo access `authenticated`: any signed-in account. Each has Silo's 10 second limit and no streaming. Bodies are JSON unless noted.
+The ask routes and the page use Silo access `authenticated`: any signed-in account. The model list is an `admin` route (see "Admin routes" below). Each has Silo's 10 second limit and no streaming. Bodies are JSON unless noted.
 
 | Route | Who | Request | Answer |
 |---|---|---|---|
@@ -97,6 +97,16 @@ Cue asks only for `search_catalog` so far; later changes add the other kinds.
 4. A title matches when its letters and digits equal the searched text, case ignored: "spiderman" matches Spider-Man, "incredibles" does not match The Incredibles, and "amelie" does not match Amélie.
 5. Every match with an `item_id` becomes a Play card with the reason "Found in your library.", in Silo's order, without repeats, at most 6.
 6. With no match, the reply is `I couldn't find "<title>" in your library.`
+
+### Admin routes
+
+Silo answers 401 to a caller who is not signed in and 403 to a signed-in non-admin before an `admin` route reaches Cue. Cue also answers 403 `{"error":"admin_only"}` when `X-Silo-User-Role` is not `admin`.
+
+| Method and path | Access | What it does |
+|---|---|---|
+| `GET /v1/admin/models` | admin | Lists the saved provider's chat models within 8 seconds as `{"success", "message", "options": [{"value", "label"}]}`, sorted, with the model id as both `value` and `label`. This is the live-options shape CouchNight web's plugin settings form reads for the Model dropdown (couchnighthq/couchnight-web#10). A provider that lists none gives `success: true`, `options: []` and "The provider lists no chat models. Type the model name instead." A failure gives `success: false` and Cue's own message, never the provider's text. |
+
+Every route request, whatever its path, also starts a background load of the saved model when the provider has not loaded it (see `internal/warm` and the README's "Loading the model").
 
 ## Ask jobs
 

@@ -11,10 +11,12 @@ import (
 
 	sdkruntime "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/runtime"
 
+	"github.com/couchnighthq/couchnight-cue/internal/admin"
 	"github.com/couchnighthq/couchnight-cue/internal/ask"
 	"github.com/couchnighthq/couchnight-cue/internal/check"
 	"github.com/couchnighthq/couchnight-cue/internal/routes"
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
+	"github.com/couchnighthq/couchnight-cue/internal/warm"
 )
 
 //go:embed manifest.json
@@ -31,9 +33,12 @@ func main() {
 	// results the app posts, and never calls Silo.
 	routes.RegisterAsk(router, ask.NewStore(time.Now), holder)
 	routes.RegisterPage(router)
+	admin.New(holder, client).Routes(router)
 
 	sdkruntime.ServeManifestWithOptions(manifestJSON, version,
-		sdkruntime.CapabilityServers{HttpRoutes: router},
+		// Every route request also loads the saved model into the
+		// provider's memory when it is not loaded (see internal/warm).
+		sdkruntime.CapabilityServers{HttpRoutes: warm.Routes(router, &warm.Warmer{Holder: holder, Client: client})},
 		sdkruntime.WithConfigure(holder.Configure),
 		sdkruntime.WithConfigurationChecks(&check.Server{Timeout: check.DefaultTimeout, Client: client}),
 	)

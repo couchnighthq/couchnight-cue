@@ -1,13 +1,14 @@
 // Package settings reads Cue's settings from the entries Silo sends.
 //
-// The owner fills Cue's settings in on Silo's plugin settings form. Silo
-// stores them as two global config entries and sends both to Cue each time
-// the plugin starts (Runtime.Configure) and each time the owner presses
-// Test connection (with the unsaved values):
+// The owner fills Cue's settings in on Silo's plugin settings form, in one
+// panel. Silo stores them as one global config entry, "settings" (provider,
+// address, api_key, model, cloud_private, chattiness), and sends it to Cue
+// each time the plugin starts (Runtime.Configure) and each time the owner
+// presses Test connection (with the unsaved values).
 //
-//   - "settings": provider, address, api_key, cloud_private, chattiness.
-//   - "model": the model id, kept in its own entry so that Cue's own model
-//     page (a later change) can save it without writing the API key back.
+// An earlier version kept the model in an entry of its own, "model". Silo
+// still sends that entry when it was saved; Cue ignores it, so the owner
+// picks the model again once.
 //
 // Parse never fails. A missing value, or one of the wrong type, takes the
 // field's default, so a bad saved value can never stop Cue from starting.
@@ -21,11 +22,8 @@ import (
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 )
 
-// EntryKey names the Silo config entry that holds every setting except the model.
+// EntryKey names the Silo config entry that holds every setting.
 const EntryKey = "settings"
-
-// ModelEntryKey names the Silo config entry that holds only the model.
-const ModelEntryKey = "model"
 
 // Defaults for a fresh install with nothing saved.
 const (
@@ -79,28 +77,21 @@ func Defaults() Settings {
 // Parse reads the settings from Silo's config entries. It never fails:
 // absent, unknown or wrong-type values take the field's default.
 func Parse(entries []*pluginv1.ConfigEntry) Settings {
-	main, model := split(entries)
-	return parseMaps(main, model)
+	return parseMap(find(entries))
 }
 
-// split returns the "settings" and "model" entries as plain maps, or nil for
-// an entry Silo did not send.
-func split(entries []*pluginv1.ConfigEntry) (main, model map[string]any) {
+// find returns the "settings" entry as a plain map, or nil when Silo did not
+// send it.
+func find(entries []*pluginv1.ConfigEntry) map[string]any {
 	for _, e := range entries {
-		if e == nil {
-			continue
-		}
-		switch e.GetKey() {
-		case EntryKey:
-			main = e.GetValue().AsMap()
-		case ModelEntryKey:
-			model = e.GetValue().AsMap()
+		if e != nil && e.GetKey() == EntryKey {
+			return e.GetValue().AsMap()
 		}
 	}
-	return main, model
+	return nil
 }
 
-func parseMaps(main, model map[string]any) Settings {
+func parseMap(main map[string]any) Settings {
 	s := Defaults()
 	if v, ok := main["provider"].(string); ok && strings.TrimSpace(v) != "" {
 		s.Provider = strings.TrimSpace(v)
@@ -111,6 +102,9 @@ func parseMaps(main, model map[string]any) Settings {
 	if v, ok := main["api_key"].(string); ok {
 		s.APIKey = strings.TrimSpace(v)
 	}
+	if v, ok := main["model"].(string); ok && strings.TrimSpace(v) != "" {
+		s.Model = strings.TrimSpace(v)
+	}
 	if v, ok := main["cloud_private"].(bool); ok {
 		s.CloudPrivate = v
 	}
@@ -120,32 +114,24 @@ func parseMaps(main, model map[string]any) Settings {
 			s.Chattiness = c
 		}
 	}
-	if v, ok := model["model"].(string); ok && strings.TrimSpace(v) != "" {
-		s.Model = strings.TrimSpace(v)
-	}
 	return s
 }
 
 // Holder keeps the running settings. Silo's Runtime.Configure call fills it
-// through Configure; Cue's routes read it. It also keeps the "model" entry
-// exactly as Silo sent it, so the model page can write that entry back with
-// only the model changed. It is safe for concurrent use.
+// through Configure; Cue's routes read it. It is safe for concurrent use.
 type Holder struct {
 	mu       sync.RWMutex
 	settings Settings
-	model    map[string]any // the "model" entry as Silo sent it; nil when none
 	loaded   bool
 }
 
 // Configure stores the entries Silo sent. It always returns nil, because a
 // returned error would stop Cue from starting.
 func (h *Holder) Configure(_ context.Context, entries []*pluginv1.ConfigEntry) error {
-	main, model := split(entries)
-	s := parseMaps(main, model)
+	s := Parse(entries)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.settings = s
-	h.model = model
 	h.loaded = true
 	return nil
 }
@@ -161,41 +147,5 @@ func (h *Holder) Settings() Settings {
 	return h.settings
 }
 
-// Key names the Silo config entry that Entry returns and SetModel changes.
-func (h *Holder) Key() string { return ModelEntryKey }
-
-// Entry returns a copy of the "model" entry as Silo sent it, or nil when Silo
-// sent none.
-func (h *Holder) Entry() map[string]any {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	if h.model == nil {
-		return nil
-	}
-	out := make(map[string]any, len(h.model))
-	for k, v := range h.model {
-		out[k] = v
-	}
-	return out
-}
-
 // Model returns the running model id.
 func (h *Holder) Model() string { return h.Settings().Model }
-
-// SetModel changes the running model: Model(), Settings().Model and the
-// "model" field of Entry(). With no entry yet, Entry() becomes {"model": model}.
-func (h *Holder) SetModel(model string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if !h.loaded {
-		h.settings = Defaults()
-		h.loaded = true
-	}
-	h.settings.Model = model
-	next := make(map[string]any, len(h.model)+1)
-	for k, v := range h.model {
-		next[k] = v
-	}
-	next["model"] = model
-	h.model = next
-}
