@@ -8,6 +8,11 @@
 package adapters
 
 import (
+	// The Anthropic adapter registers itself as "anthropic".
+	_ "github.com/couchnighthq/couchnight-cue/internal/provider/anthropic"
 	// The Ollama adapter registers itself as "ollama".
 	_ "github.com/couchnighthq/couchnight-cue/internal/provider/ollama"
+	// The OpenAI-compatible adapter registers "openai", "openrouter",
+	// "groq", "gemini" and "custom".
+	_ "github.com/couchnighthq/couchnight-cue/internal/provider/openaicompat"
 )

@@ -133,6 +133,31 @@ type Asker struct {
 // Wait blocks until no background work runs. Tests use it.
 func (a *Asker) Wait() { a.wg.Wait() }
 
+// snapshot reads the running settings once. Each model call uses one
+// snapshot both to decide privacy and to choose the provider, so an owner's
+// save in between cannot mix the two.
+func (a *Asker) snapshot() settings.Settings {
+	if a.Settings == nil {
+		return settings.Defaults()
+	}
+	return a.Settings.Settings()
+}
+
+// model returns the model for one call under settings s: a.Model bound to s
+// when it reads settings itself (SettingsBinder), wrapped in Private with
+// the profile's memory when s is a cloud provider with cloud_private on, so
+// the model never sees the profile's memory or viewing history (private.go).
+func (a *Asker) model(s settings.Settings, mem profilestore.Memory) Model {
+	m := a.Model
+	if b, ok := m.(SettingsBinder); ok {
+		m = b.WithSettings(s)
+	}
+	if s.PrivateCloud() {
+		m = Private(m, mem)
+	}
+	return m
+}
+
 func (a *Asker) chattiness() settings.Chattiness {
 	if a.Settings == nil {
 		return settings.ChattinessNormal
@@ -365,13 +390,20 @@ func (a *Asker) understand(o Owner, id string) {
 			return nil
 		})
 	}
+	snap := a.snapshot()
+	private := snap.PrivateCloud()
 	list := GenreList(v.open.seen, v.open.genres)
+	if private {
+		// The genre names Cue saw in the profile's earlier results are kept
+		// in its entry; a private cloud ask uses only this ask's names.
+		list = GenreList(v.open.genres)
+	}
 
 	var u Understanding
 	err := errNoModel
 	if a.Model != nil {
 		ctx, cancel := a.modelCtx(v.ctx)
-		u, err = a.Model.Understand(ctx, v.text, v.open.turns, v.open.mem, list, a.chattiness())
+		u, err = a.model(snap, v.open.mem).Understand(ctx, v.text, v.open.turns, v.open.mem, list, a.chattiness())
 		cancel()
 	}
 	if err != nil {
@@ -424,10 +456,18 @@ func (a *Asker) understand(o Owner, id string) {
 		if f.Query != "" {
 			add("search", KindSearchCatalog, SourceSearch, map[string]any{"query": f.Query})
 		}
-		add("for-you", KindForYou, SourceForYou, map[string]any{})
-		add("watch-tonight", KindWatchTonight, SourceWatchTonight, map[string]any{})
+		if !private {
+			// CloudPrivateSkips: Silo builds both from the viewing history.
+			add("for-you", KindForYou, SourceForYou, map[string]any{})
+			add("watch-tonight", KindWatchTonight, SourceWatchTonight, map[string]any{})
+		}
 		if f.ReferenceTitle != "" {
 			j.open.refStep = add("reference", KindSearchCatalog, "", map[string]any{"query": f.ReferenceTitle})
+		}
+		if len(j.steps) == 0 {
+			// A private cloud ask the model gave no search text still needs
+			// candidates: search the words the person typed.
+			add("search", KindSearchCatalog, SourceSearch, map[string]any{"query": strings.TrimSpace(j.text)})
 		}
 		j.status = StatusNeedsSteps
 		return nil
@@ -475,7 +515,7 @@ func (a *Asker) pick(o Owner, id string) {
 	err := errNoModel
 	if a.Model != nil {
 		ctx, cancel := a.modelCtx(v.ctx)
-		res, err = a.Model.Pick(ctx, v.text, v.filters, cands, ch)
+		res, err = a.model(a.snapshot(), v.open.mem).Pick(ctx, v.text, v.filters, cands, ch)
 		cancel()
 	}
 	var reply string

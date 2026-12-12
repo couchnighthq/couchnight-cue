@@ -28,9 +28,29 @@ var ErrNoToolCall = errors.New("modelclient: the model did not call the tool")
 type Client struct {
 	holder *settings.Holder
 	client *http.Client
+	// fixed, when set, replaces the running settings (WithSettings).
+	fixed *settings.Settings
 }
 
-var _ ask.Model = (*Client)(nil)
+var (
+	_ ask.Model          = (*Client)(nil)
+	_ ask.SettingsBinder = (*Client)(nil)
+)
+
+// WithSettings returns a client that uses s for every call instead of
+// reading the running settings. The ask flow binds each model call to the
+// settings it read when it decided whether the call is private.
+func (c *Client) WithSettings(s settings.Settings) ask.Model {
+	return &Client{holder: c.holder, client: c.client, fixed: &s}
+}
+
+// settings returns the settings for one call.
+func (c *Client) settings() settings.Settings {
+	if c.fixed != nil {
+		return *c.fixed
+	}
+	return c.holder.Settings()
+}
 
 // New returns a client that reads the provider settings from h and sends
 // every request through client (nil: http.DefaultClient).
@@ -41,7 +61,7 @@ func New(h *settings.Holder, client *http.Client) *Client {
 // call sends one chat turn offering tool, and decodes the arguments of the
 // model's call to it into out.
 func (c *Client) call(ctx context.Context, system, user string, tool provider.Tool, out any) error {
-	s := c.holder.Settings()
+	s := c.settings()
 	a, err := provider.New(s, c.client)
 	if err != nil {
 		return err
