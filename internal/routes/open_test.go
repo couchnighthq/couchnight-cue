@@ -372,8 +372,10 @@ func TestModelDownReturnsWordSearchCards(t *testing.T) {
 
 	r := h.askFunny(profileA, funnyAsk, "")
 	cards := cardList(t, r)
-	if got := ids(cards); !slices.Equal(got, []string{"w1", "w2"}) {
-		t.Fatalf("cards = %v, want the word search results w1 and w2 without the horror title", got)
+	// "Something Wild" shares only the stop word "something" with the ask,
+	// so only "Funny Farm" is left; "Funny Games" is horror.
+	if got := ids(cards); !slices.Equal(got, []string{"w2"}) {
+		t.Fatalf("cards = %v, want the word search result w2 only: no horror title, none without a word of the ask", got)
 	}
 	for _, c := range cards {
 		if c["reason"] != ask.ReasonWords {

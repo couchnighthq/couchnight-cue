@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
@@ -35,6 +36,9 @@ type AskDeps struct {
 	// Model reads open asks and picks titles. Nil means open asks get the
 	// word-search answer.
 	Model ask.Model
+	// Log gets failed steps and fallback answers (ask.Asker.Log). Nil logs
+	// nothing.
+	Log *slog.Logger
 }
 
 // RegisterAsk adds the status and ask routes to r: GET /v1/status,
@@ -48,7 +52,7 @@ type AskDeps struct {
 // the background, so every route answers at once.
 func RegisterAsk(r *Router, d AskDeps) {
 	h := &askHandlers{store: d.Jobs, settings: d.Settings, asker: &ask.Asker{
-		Jobs: d.Jobs, Settings: d.Settings, Profiles: d.Profiles, Model: d.Model,
+		Jobs: d.Jobs, Settings: d.Settings, Profiles: d.Profiles, Model: d.Model, Log: d.Log,
 	}}
 	r.Register("GET", "/v1/status", h.status)
 	r.Register("POST", asksPath, h.create)

@@ -84,14 +84,15 @@ Later changes add to this layout and do not rename it.
 | `internal/provider` | the adapter interface (`Adapter`), `Loader` for providers that load models into memory, its request and answer types, errors, `New`, `ChatModelIDs` |
 | `internal/provider/ollama` | the Ollama adapter; each later provider is a sibling package that registers itself with `provider.Register` |
 | `internal/provider/adapters` | loads every adapter; every package that calls `provider.New` imports it |
-| `internal/provider/fakeollama` | a fake Ollama server for tests, with scripted tool calls, a request log and a down mode |
+| `internal/provider/fakeollama` | a fake Ollama server for tests, with scripted tool calls and structured answers, scripted raw text, a request log and a down mode |
 | `internal/check` | the configuration check: `Run`, `Result`, `Report`, `Server` |
 | `internal/routes` | `Router`, which later changes register their web routes on; the status, ask and results routes (`RegisterAsk`) and the "What Cue can do" page (`RegisterPage`) |
 | `internal/ask` | ask jobs (`Store`), exact-title matching, the open path that asks the model (`Asker`, `Model`), the rule checks on its picks, and the step, result and card types of the route contract |
 | `internal/profilestore` | each profile's entry in instance state (`Store`, `Entry`), and an in-memory instance state for tests |
-| `internal/modelclient` | `ask.Model` over the provider adapter: the understand and pick tool calls; it holds the HTTP client so the ask code does not |
+| `internal/modelclient` | `ask.Model` over the provider adapter: the understand and pick calls, as structured answers with reasoning off and one retry; it holds the HTTP client so the ask code does not |
 | `internal/testkit/outbound` | the outbound-request recorder: route tests fail when Cue calls Silo or sends a Silo credential |
 | `internal/admin` | the admin route that lists the provider's chat models |
 | `internal/warm` | loads the saved model in the background on each route request |
+| `internal/cuelog` | Cue's stderr log: hclog-style JSON lines, never the ask text, titles or profile ids |
 
 Web routes are listed in [docs/routes.md](docs/routes.md).

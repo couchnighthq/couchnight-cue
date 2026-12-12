@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/couchnighthq/couchnight-cue/internal/cuelog"
 	"github.com/couchnighthq/couchnight-cue/internal/profilestore"
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
 )
@@ -265,5 +266,80 @@ func TestStuckProfileReadDoesNotHoldTheAsk(t *testing.T) {
 	v = h.post(id, map[string][]Item{"fun": {movie("2", 90)}}, nil)
 	if v.Status != StatusDone || time.Since(start) > 2*time.Second {
 		t.Fatalf("answer = %+v after %v, want done within the profile time limits", v, time.Since(start))
+	}
+}
+
+func titled(id, title string) Item {
+	return Item{ItemID: id, MediaType: "movie", Title: title, RuntimeMinutes: 100}
+}
+
+// When the model fails, the word answer keeps only titles that hold a word
+// of the ask. Silo's search also returns titles that merely look like the
+// words; with none left, Cue says it did not understand and shows no cards.
+func TestWordFallbackShowsNoUnrelatedCards(t *testing.T) {
+	failing := &fakeModel{understand: func(string, profilestore.Memory, []string) (Understanding, error) {
+		return Understanding{}, errors.New("unreadable")
+	}}
+	var buf strings.Builder
+	h := newOpen(t, failing)
+	h.asker.Log = cuelog.New(&buf)
+
+	const owners = "what are the most recent movies released"
+	id := h.start(owners)
+	v := h.post(id, map[string][]Item{owners: {titled("1", "The Mosquito Coast"), titled("2", "Most Wanted"), titled("3", "Recess")}}, nil)
+	if v.Status != StatusDone || len(v.Cards) != 0 || v.Reply != replyDidntCatch {
+		t.Fatalf("answer = %+v, want done, no cards, %q", v, replyDidntCatch)
+	}
+
+	id = h.start("dragon adventures")
+	v = h.post(id, map[string][]Item{"dragon adventures": {titled("1", "Dragonfly"), titled("2", "How to Train Your Dragon"), titled("3", "Paddington")}}, nil)
+	if v.Status != StatusDone || cardIDs(v.Cards) != "2" || v.Reply != replyWordFallback || v.Cards[0].Reason != ReasonWords {
+		t.Fatalf("answer = %+v, want only How to Train Your Dragon with the word reason", v)
+	}
+
+	log := buf.String()
+	if !strings.Contains(log, `"reason":"understand_failed"`) || !strings.Contains(log, `"ask_id":"`+id+`"`) {
+		t.Fatalf("log = %s, want the fallback reason and ask id", log)
+	}
+	for _, private := range []string{"recent", "dragon", "Dragon", "Paddington", "p1"} {
+		if strings.Contains(log, private) {
+			t.Errorf("log holds %q: %s", private, log)
+		}
+	}
+}
+
+func TestAskWords(t *testing.T) {
+	for _, tc := range []struct {
+		ask  string
+		want string
+	}{
+		{"what are the most recent movies released", ""},
+		{"what do you mean", ""},
+		{"no it doesnt", ""},
+		{"no it doesn't", ""},
+		{"something funny under two hours", "funny,two,hours"},
+		{"Toy Story 2", "toy,story,2"},
+	} {
+		if got := strings.Join(AskWords(tc.ask), ","); got != tc.want {
+			t.Errorf("AskWords(%q) = %q, want %q", tc.ask, got, tc.want)
+		}
+	}
+}
+
+// A failed step logs its kind and error code; an error that is not a code
+// is logged as "other".
+func TestFailedStepIsLogged(t *testing.T) {
+	var buf strings.Builder
+	h := newOpen(t, &fakeModel{understand: understandAs(Filters{Query: "fun"})})
+	h.asker.Log = cuelog.New(&buf)
+	id := h.start("something fun")
+	h.post(id, map[string][]Item{"something fun": {movie("1", 90)}}, nil)
+	h.post(id, map[string][]Item{"fun": {movie("q1", 90)}}, nil, KindWatchTonight)
+	log := buf.String()
+	if !strings.Contains(log, `"@message":"step failed"`) || !strings.Contains(log, `"kind":"watch_tonight"`) || !strings.Contains(log, `"error_code":"unsupported_step"`) {
+		t.Fatalf("log = %s, want the failed watch_tonight step", log)
+	}
+	if errorCode("Silo said: profile p1 can't see this") != "other" {
+		t.Fatal("prose error was kept")
 	}
 }

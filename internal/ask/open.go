@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/couchnighthq/couchnight-cue/internal/cuelog"
 	"github.com/couchnighthq/couchnight-cue/internal/profilestore"
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
 )
@@ -44,6 +46,7 @@ const DefaultProfileTimeout = 5 * time.Second
 const (
 	replyNothingFits   = "Nothing in your library fits that right now."
 	replyWordFallback  = "Here's what matches the words you typed."
+	replyDidntCatch    = "I didn't catch that. Try naming a title, a mood or a genre."
 	replyPickFallback  = "Here are some titles from your library that may fit."
 	replyPicked        = "Here are a few picks from your library."
 	noteGenresOnly     = "I can only remember genres, so I didn't save that preference."
@@ -126,12 +129,62 @@ type Asker struct {
 	// ProfileTimeout is the limit on each background read or save of the
 	// profile's entry; 0 means DefaultProfileTimeout.
 	ProfileTimeout time.Duration
+	// Log gets a line for each failed step and each fallback answer, with
+	// the ask id and never the ask text, titles or profile. Nil logs nothing.
+	Log *slog.Logger
 
 	wg sync.WaitGroup
 }
 
 // Wait blocks until no background work runs. Tests use it.
 func (a *Asker) Wait() { a.wg.Wait() }
+
+func (a *Asker) log() *slog.Logger { return cuelog.Or(a.Log) }
+
+// logFailedSteps logs each step of j's open round that came back not ok, or
+// did not come back, with its kind and the app's error code.
+func (a *Asker) logFailedSteps(j *Job, results []Result) {
+	for _, st := range j.steps {
+		i := slices.IndexFunc(results, func(r Result) bool { return r.StepID == st.StepID })
+		code := "missing"
+		if i >= 0 {
+			if results[i].OK {
+				continue
+			}
+			code = errorCode(results[i].Error)
+		}
+		a.log().Warn("step failed", "ask_id", j.ID, "round", j.round, "kind", st.Kind, "error_code", code)
+	}
+}
+
+// errorCode keeps a step error to the shape of a code ("silo_error"), so an
+// app that sends prose cannot put it in the log.
+func errorCode(s string) string {
+	ok := s != "" && len(s) <= 40
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			ok = false
+		}
+	}
+	if !ok {
+		return "other"
+	}
+	return s
+}
+
+// logFallback logs why an ask is not answered the normal way and what it
+// gets instead.
+func (a *Asker) logFallback(id, reason, answer string) {
+	a.log().Warn("ask falls back", "ask_id", id, "reason", reason, "answer", answer)
+}
+
+// failReason names a model failure for the log.
+func failReason(step string, err error) string {
+	if errors.Is(err, errNoModel) {
+		return "no_model"
+	}
+	return step + "_failed"
+}
 
 func (a *Asker) chattiness() settings.Chattiness {
 	if a.Settings == nil {
@@ -193,7 +246,9 @@ func (a *Asker) SubmitResults(o Owner, askID string, round int, results []Result
 		if j.status != StatusNeedsSteps || round != j.round {
 			return ErrWrongRound
 		}
-		next = a.take(j, keepAsked(j.steps, results))
+		kept := keepAsked(j.steps, results)
+		a.logFailedSteps(j, kept)
+		next = a.take(j, kept)
 		return nil
 	})
 	if err == nil && next != nil {
@@ -376,9 +431,11 @@ func (a *Asker) understand(o Owner, id string) {
 	}
 	if err != nil {
 		if !v.open.followUp {
+			a.logFallback(id, failReason("understand", err), "word_results")
 			a.wordAnswer(o, id)
 			return
 		}
+		a.logFallback(id, failReason("understand", err), "word_search")
 		_ = a.Jobs.Advance(o, id, func(j *Job) error {
 			j.round++
 			j.steps = SearchSteps(SearchQueries(j.text))
@@ -482,6 +539,7 @@ func (a *Asker) pick(o Owner, id string) {
 	var cards []Card
 	var chips []string
 	if err != nil {
+		a.logFallback(id, failReason("pick", err), "candidates_in_order")
 		reply, cards = replyPickFallback, FallbackCards(cands, v.filters, ch)
 	} else {
 		cards = CheckPicks(res.Picks, cands, v.filters, ch)
@@ -498,16 +556,28 @@ func (a *Asker) pick(o Owner, id string) {
 }
 
 // wordAnswer ends an ask the model could not read: up to MaxCards word
-// search results, minus the profile's remembered genres to avoid.
+// search results whose title holds a word of the ask (TitleHasAskWord),
+// minus the profile's remembered genres to avoid. Silo's search also finds
+// titles that only look like the words, so without that check the answer
+// showed titles that have nothing to do with the ask. With no such title,
+// Cue says it did not understand rather than show none or unrelated ones.
 func (a *Asker) wordAnswer(o Owner, id string) {
 	v, ok := a.view(o, id)
 	if !ok {
 		return
 	}
-	pool := map[Source][]Item{SourceSearch: v.words}
+	words := AskWords(v.text)
+	var kept []Item
+	for _, it := range v.words {
+		if TitleHasAskWord(it.Title, words) {
+			kept = append(kept, it)
+		}
+	}
+	pool := map[Source][]Item{SourceSearch: kept}
 	cards := FallbackCards(mergeCandidates(pool, Item{}, Filters{AvoidGenres: v.open.mem.AvoidGenres}), Filters{AvoidGenres: v.open.mem.AvoidGenres}, a.chattiness())
 	if len(cards) == 0 {
-		a.finish(o, id, v, replyNothingFits, []Card{}, nil)
+		a.log().Info("word answer has no title with a word of the ask", "ask_id", id, "results", len(v.words), "ask_words", len(words))
+		a.finish(o, id, v, replyDidntCatch, []Card{}, nil)
 		return
 	}
 	a.finish(o, id, v, replyWordFallback, cards, nil)

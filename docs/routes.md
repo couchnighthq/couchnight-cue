@@ -109,9 +109,9 @@ An ask whose word search finds no exact title goes to the model. Cue's rules dec
 5. In the background the model picks titles. A pick becomes a card only when it names a candidate, is not a repeat and meets the hard filters. Fewer than 3 cards are topped up from the candidates in order; at most 6 are shown. The reply carries up to 3 `suggestions` for follow-up chips.
 6. Chattiness cuts each reason to 80, 160 or 280 characters and the reply to 1, 2 or 4 sentences (brief, normal, chatty).
 
-Each model call has its own 30 second limit. When the model is unreachable, too slow or answers something Cue cannot read, Cue answers without chips:
+Both model calls ask for a structured answer: a JSON object that follows a schema (Ollama's `format`), with reasoning off (Ollama's `"think": false`), and the understand prompt holds today's date. An answer Cue cannot read gets one more try. Each model call, its retry included, has a 30 second limit. When the model is unreachable, too slow or answers something Cue cannot read, Cue answers without chips:
 
-- When reading the ask failed, the cards are up to 6 word-search results, minus the profile's remembered genres to avoid, each with "Matches the words you typed."
+- When reading the ask failed, the cards are up to 6 word-search results whose title holds a word of the ask, as a whole word and ignoring stop words such as "the", "movies" or "recent", minus the profile's remembered genres to avoid, each with "Matches the words you typed." When no title holds one, the ask ends with no cards and "I didn't catch that. Try naming a title, a mood or a genre."
 - When only picking failed, the cards are the first 6 checked candidates, each with the reason for its source: "Matches the words you typed.", "Similar to <title>.", "On your Watch Tonight list." or "Recommended for you."
 - When no candidate passes the filters, the ask ends with no cards and "Nothing in your library fits that right now."
 - When every candidate step fails, the ask ends `failed` with the retry reply.
@@ -148,3 +148,13 @@ Cue answers asks only from the results the app posts. The app runs every Silo lo
 - The ask code (`internal/ask`, `internal/routes`) imports no HTTP client and no Silo host client. Silo's host catalog calls (`ListLibraryMedia`, `CheckMediaPresence`, `GetCatalogStats`) take no profile, so they would show a profile titles its limits hide. `internal/ask/imports_test.go` fails when either package imports one.
 - Every route test runs with the outbound-request recorder (`internal/testkit/outbound`), which fails the test on a request to its fake Silo server or one carrying a Silo credential.
 - Cue takes the account only from `X-Silo-User-Id` and the profile only from `X-Silo-Profile-Id`, never from the request body or the model, and treats every result as data.
+
+### Log
+
+Cue writes one JSON line per event to stderr, with hclog's keys (`@level`, `@message`, `@timestamp`, `@module`), which Silo's plugin host copies into its own log:
+
+- `model call failed` (error): the call's `kind` (`understand` or `pick`), `duration_ms` and `error`. An unreadable answer first logs `model answer unreadable, trying once more` (warn).
+- `step failed` (warn): the `ask_id`, `round`, step `kind` and the app's `error_code` (`missing` when the step came back without a result, `other` when the error is not a code).
+- `ask falls back` (warn): the `ask_id`, the `reason` (`understand_failed`, `pick_failed`, `no_model`) and the `answer` Cue gives instead.
+
+A line never holds the ask text, titles, or account or profile ids.
