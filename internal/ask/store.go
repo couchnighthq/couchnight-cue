@@ -1,6 +1,7 @@
 package ask
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -38,17 +39,38 @@ var (
 	ErrBadText = errors.New("ask text must be 1 to 500 characters")
 )
 
-// Job is one ask. Only its ids are exported; Get returns the rest as a View.
+// Job is one ask. Get returns what the app sees as a View; the open path
+// (open.go) changes a job only through Store.Advance.
 type Job struct {
 	ID             string
 	ConversationID string
 
-	created time.Time
-	status  Status
-	round   int
-	steps   []Step
-	reply   string
-	cards   []Card
+	// Filters are the model's reading of an open ask, set after the
+	// understand call.
+	Filters Filters
+	// WordResults are round 1's search items, kept for the answer Cue gives
+	// when the model cannot be used.
+	WordResults []Item
+	// Candidates are the merged, checked titles the model picked from, at
+	// most MaxCandidates.
+	Candidates []Candidate
+
+	owner       Owner
+	text        string
+	created     time.Time
+	status      Status
+	round       int
+	steps       []Step
+	reply       string
+	cards       []Card
+	suggestions []string
+
+	// ctx lives as long as the job; background model work runs under it,
+	// not under the request that started it.
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	open openState // the open path's working state (open.go)
 }
 
 // ownerJobs holds one owner's asks, oldest first in order.
@@ -82,6 +104,17 @@ func newID() string {
 // as "play", gives a job already done with the "Which title" reply and no
 // steps. An empty conversationID gets a new one; a given one is kept as is.
 func (s *Store) Create(o Owner, text, conversationID string) (*Job, error) {
+	return s.create(o, text, conversationID, false)
+}
+
+// CreateFollowUp starts a follow-up ask in an existing conversation. It
+// skips the word search: the job starts thinking, and the open path asks
+// the model first. Text that names nothing ("play") ends as Create's does.
+func (s *Store) CreateFollowUp(o Owner, text, conversationID string) (*Job, error) {
+	return s.create(o, text, conversationID, true)
+}
+
+func (s *Store) create(o Owner, text, conversationID string, followUp bool) (*Job, error) {
 	text = strings.TrimSpace(text)
 	if text == "" || utf8.RuneCountInString(text) > MaxTextRunes {
 		return nil, ErrBadText
@@ -89,10 +122,15 @@ func (s *Store) Create(o Owner, text, conversationID string) (*Job, error) {
 	if conversationID == "" {
 		conversationID = newID()
 	}
-	job := &Job{ID: newID(), ConversationID: conversationID, created: s.now(), cards: []Card{}}
-	if cleanTitle(text) == "" {
+	job := &Job{ID: newID(), ConversationID: conversationID, owner: o, text: text, created: s.now(), cards: []Card{}}
+	job.ctx, job.cancel = context.WithCancel(context.Background())
+	job.open.followUp = followUp
+	switch {
+	case cleanTitle(text) == "":
 		job.status, job.reply = StatusDone, replyWhichTitle
-	} else {
+	case followUp:
+		job.status = StatusThinking
+	default:
 		job.status, job.round, job.steps = StatusNeedsSteps, 1, SearchSteps(SearchQueries(text))
 	}
 
@@ -105,6 +143,7 @@ func (s *Store) Create(o Owner, text, conversationID string) (*Job, error) {
 		s.owners[o] = oj
 	}
 	for len(oj.order) >= MaxJobsPerOwner {
+		oj.jobs[oj.order[0]].cancel()
 		delete(oj.jobs, oj.order[0])
 		oj.order = oj.order[1:]
 	}
@@ -121,6 +160,7 @@ func (s *Store) sweepLocked() {
 		kept := oj.order[:0]
 		for _, id := range oj.order {
 			if s.expired(oj.jobs[id], now) {
+				oj.jobs[id].cancel()
 				delete(oj.jobs, id)
 			} else {
 				kept = append(kept, id)
@@ -164,7 +204,7 @@ func (s *Store) Get(o Owner, askID string) (View, error) {
 		ConversationID: j.ConversationID,
 		Reply:          j.reply,
 		Cards:          append([]Card{}, j.cards...),
-		Suggestions:    []string{},
+		Suggestions:    append([]string{}, j.suggestions...),
 	}
 	if j.status == StatusNeedsSteps {
 		v.Round = j.round
@@ -173,21 +213,15 @@ func (s *Store) Get(o Owner, askID string) (View, error) {
 	return v, nil
 }
 
-// SubmitResults takes the app's results for round and answers the ask. It
-// returns ErrExpired as Get does, and ErrWrongRound when round is not the
-// job's open round, including when the ask has already ended. Results whose
-// step_id the job did not ask for are ignored.
-func (s *Store) SubmitResults(o Owner, askID string, round int, results []Result) error {
+// Advance runs fn on o's job askID under the store's lock, so the routes and
+// the background model work never change a job at the same time. It returns
+// ErrExpired as Get does, or fn's error.
+func (s *Store) Advance(o Owner, askID string, fn func(*Job) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	j, err := s.lookupLocked(o, askID)
 	if err != nil {
 		return err
 	}
-	if j.status != StatusNeedsSteps || round != j.round {
-		return ErrWrongRound
-	}
-	out := Decide(j.steps, results)
-	j.status, j.reply, j.cards = out.Status, out.Reply, out.Cards
-	return nil
+	return fn(j)
 }

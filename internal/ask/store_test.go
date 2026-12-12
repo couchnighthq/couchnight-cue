@@ -34,8 +34,8 @@ func TestJobExpires(t *testing.T) {
 	if _, err := s.Get(o, job.ID); !errors.Is(err, ErrExpired) {
 		t.Fatalf("Get at expiry = %v, want ErrExpired", err)
 	}
-	if err := s.SubmitResults(o, job.ID, 1, nil); !errors.Is(err, ErrExpired) {
-		t.Fatalf("SubmitResults at expiry = %v, want ErrExpired", err)
+	if err := s.Advance(o, job.ID, func(*Job) error { return nil }); !errors.Is(err, ErrExpired) {
+		t.Fatalf("Advance at expiry = %v, want ErrExpired", err)
 	}
 }
 

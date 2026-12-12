@@ -4,7 +4,8 @@
 //   - GET  /api/version  answers {"version": "..."}; used to check the address.
 //   - GET  /api/tags     lists the models Ollama has pulled.
 //   - POST /api/chat     runs one chat turn; with "stream": false Ollama
-//     answers once, with the whole message.
+//     answers once, with the whole message. "format" holds the answer to a
+//     JSON schema and "think": false turns a reasoning model's reasoning off.
 //   - GET  /api/ps       lists the models loaded into memory.
 //   - POST /api/generate with a model and no prompt loads the model into
 //     memory and answers once it is loaded.
@@ -19,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -184,12 +186,29 @@ type chatBody struct {
 	Model    string             `json:"model"`
 	Messages []provider.Message `json:"messages"`
 	Tools    []chatTool         `json:"tools,omitempty"`
+	Format   map[string]any     `json:"format,omitempty"`
+	Think    bool               `json:"think"`
 	Stream   bool               `json:"stream"`
 }
 
 // Chat sends one chat turn with stream off and returns Ollama's answer.
+//
+// It always sends "think": a model that reasons (gemma4, qwen3) otherwise
+// reasons by default, which made each of Cue's calls take 6 to 17 seconds
+// instead of 1 to 2. Ollama accepts "think": false for models that cannot
+// reason.
+//
+// A Format becomes Ollama's "format": the JSON schema Ollama holds the
+// answer's text to while the model writes it. Ollama has no field for the
+// schema's name, so the name goes in the schema's "title" when it has none.
 func (a *Adapter) Chat(ctx context.Context, req provider.ChatRequest) (provider.ChatResponse, error) {
-	body := chatBody{Model: req.Model, Messages: req.Messages, Stream: false}
+	body := chatBody{Model: req.Model, Messages: req.Messages, Think: req.Think, Stream: false}
+	if req.Format != nil && req.Format.Schema != nil {
+		body.Format = maps.Clone(req.Format.Schema)
+		if _, ok := body.Format["title"]; !ok && req.Format.Name != "" {
+			body.Format["title"] = req.Format.Name
+		}
+	}
 	if body.Messages == nil {
 		body.Messages = []provider.Message{}
 	}

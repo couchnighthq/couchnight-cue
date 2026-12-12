@@ -69,7 +69,7 @@ Silo's own web app calls no Cue route after a save, so there Test connection say
 ## Where Cue keeps its data
 
 - **Settings** live in Silo's plugin settings (the form above), with `api_key` stored as a secret.
-- **Lasting data** lives in Silo's instance state, a per-plugin store that Silo encrypts and includes in its backups, limited to 256 keys of 256 KB each. One key per profile, `profile/<account id>/<profile id>`, holds that profile's memory and its last few conversations; the oldest conversations are dropped when the entry nears 256 KB. Profile ids repeat across accounts, so the key names both. The later incident log takes a few more keys. Nothing is stored there yet.
+- **Lasting data** lives in Silo's instance state, a per-plugin store that Silo encrypts and includes in its backups, limited to 256 keys of 256 KB each. One key per account and profile, `profile/<account id>/<profile id>`, holds that profile's genres to avoid and liked genres (at most 20 each), the genre names Cue has seen in its results (at most 100) and its conversations: the last 10 turns of each, dropped after 24 hours idle, and the oldest dropped once the entry passes 200 KB. Profile ids repeat across accounts, so the key names both. A write only succeeds at the version Cue read, so two Silo servers cannot overwrite each other's change; Cue retries a conflict up to 3 times and otherwise answers without saving the turn. An older Silo that keeps no versions cannot check this, so there the last write wins: memory still loads and saves, but two asks of one profile that end at the same moment can lose one turn. The later incident log takes a few more keys.
 - **Ask jobs** live only in Cue's memory and expire after minutes. Silo stops an idle plugin after 30 minutes, which also clears them.
 - Cue writes no data file to disk.
 
@@ -84,12 +84,15 @@ Later changes add to this layout and do not rename it.
 | `internal/provider` | the adapter interface (`Adapter`), `Loader` for providers that load models into memory, its request and answer types, errors, `New`, `ChatModelIDs` |
 | `internal/provider/ollama` | the Ollama adapter; each later provider is a sibling package that registers itself with `provider.Register` |
 | `internal/provider/adapters` | loads every adapter; every package that calls `provider.New` imports it |
-| `internal/provider/fakeollama` | a fake Ollama server for tests |
+| `internal/provider/fakeollama` | a fake Ollama server for tests, with scripted tool calls and structured answers, scripted raw text, a request log and a down mode |
 | `internal/check` | the configuration check: `Run`, `Result`, `Report`, `Server` |
 | `internal/routes` | `Router`, which later changes register their web routes on; the status, ask and results routes (`RegisterAsk`) and the "What Cue can do" page (`RegisterPage`) |
-| `internal/ask` | ask jobs (`Store`), exact-title matching, and the step, result and card types of the route contract |
+| `internal/ask` | ask jobs (`Store`), exact-title matching, the open path that asks the model (`Asker`, `Model`), the rule checks on its picks, and the step, result and card types of the route contract |
+| `internal/profilestore` | each profile's entry in instance state (`Store`, `Entry`), and an in-memory instance state for tests |
+| `internal/modelclient` | `ask.Model` over the provider adapter: the understand and pick calls, as structured answers with reasoning off and one retry; it holds the HTTP client so the ask code does not |
 | `internal/testkit/outbound` | the outbound-request recorder: route tests fail when Cue calls Silo or sends a Silo credential |
 | `internal/admin` | the admin route that lists the provider's chat models |
 | `internal/warm` | loads the saved model in the background on each route request |
+| `internal/cuelog` | Cue's stderr log: hclog-style JSON lines, never the ask text, titles or profile ids |
 
 Web routes are listed in [docs/routes.md](docs/routes.md).

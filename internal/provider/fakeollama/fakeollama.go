@@ -10,10 +10,17 @@
 // the fake counts an aborted load and the model stays unloaded, which is what
 // Ollama does ("client connection closed before llama-server finished
 // loading, aborting load").
+//
+// A test can also script the answer each chat request gets (SetScript: a
+// tool call, or for a request with a "format" schema the same arguments as
+// the answer's JSON text), script raw answer text (SetText), read every chat
+// request it received (Chats), make the server drop every chat request as if
+// it were down (SetDown), and change the chat delay (SetChatDelay).
 package fakeollama
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -63,13 +70,72 @@ type Server struct {
 	*httptest.Server
 	opts Options
 
-	mu      sync.Mutex
-	auth    []string
-	chats   int
-	loads   int
-	aborted int
-	failed  int
-	loaded  map[string]bool
+	mu        sync.Mutex
+	auth      []string
+	chats     int
+	loads     int
+	aborted   int
+	failed    int
+	loaded    map[string]bool
+	log       []Chat
+	script    func(Chat) map[string]any
+	text      func(Chat) (string, bool)
+	down      bool
+	chatDelay *time.Duration
+}
+
+// Chat is one /api/chat request the fake received.
+type Chat struct {
+	// Tool is the name of the first tool offered; for a request with a
+	// "format" schema and no tools, the schema's "title"; otherwise "".
+	Tool string
+	// Format reports whether the request sent a "format" schema.
+	Format bool
+	// Think is the request's "think" value, or nil when it sent none.
+	Think *bool
+	// Body is the raw request body, messages included.
+	Body string
+}
+
+// SetScript makes each chat request that offers tools answer with a call to
+// its first tool with the arguments fn returns, and each request with a
+// "format" schema answer with those arguments as its JSON text. fn nil, or
+// fn returning nil, answers as Options.Tools says.
+func (s *Server) SetScript(fn func(Chat) map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.script = fn
+}
+
+// SetText makes each chat request for which fn returns true answer with
+// fn's text and no tool call, ahead of any script: plain prose, broken JSON,
+// whatever a real model might write.
+func (s *Server) SetText(fn func(Chat) (string, bool)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.text = fn
+}
+
+// SetDown makes every chat request fail as if nothing answered: the fake
+// closes the connection without a reply.
+func (s *Server) SetDown(down bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.down = down
+}
+
+// SetChatDelay replaces Options.ChatDelay.
+func (s *Server) SetChatDelay(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.chatDelay = &d
+}
+
+// Chats returns every chat request so far, in order.
+func (s *Server) Chats() []Chat {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Chat(nil), s.log...)
 }
 
 // New starts a fake with opts. Call Close when done.
@@ -186,11 +252,9 @@ func (s *Server) tags(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	s.chats++
-	s.mu.Unlock()
 	// Read the body before waiting: Go's server notices that the caller gave
 	// up only once the request body has been read.
+	raw, readErr := io.ReadAll(r.Body)
 	var req struct {
 		Model string `json:"model"`
 		Tools []struct {
@@ -198,9 +262,44 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 				Name string `json:"name"`
 			} `json:"function"`
 		} `json:"tools"`
+		Format json.RawMessage `json:"format"`
+		Think  *bool           `json:"think"`
 	}
-	decodeErr := json.NewDecoder(r.Body).Decode(&req)
-	if !s.begin(w, r, s.opts.ChatDelay) {
+	decodeErr := json.Unmarshal(raw, &req)
+	if readErr != nil {
+		decodeErr = readErr
+	}
+	c := Chat{Body: string(raw), Think: req.Think}
+	if len(req.Format) > 0 && string(req.Format) != "null" {
+		c.Format = true
+		var schema struct {
+			Title string `json:"title"`
+		}
+		_ = json.Unmarshal(req.Format, &schema)
+		c.Tool = schema.Title
+	}
+	if len(req.Tools) > 0 {
+		c.Tool = req.Tools[0].Function.Name
+	}
+	s.mu.Lock()
+	s.chats++
+	s.log = append(s.log, c)
+	down, script, text, delay := s.down, s.script, s.text, s.opts.ChatDelay
+	if s.chatDelay != nil {
+		delay = *s.chatDelay
+	}
+	s.mu.Unlock()
+	if down {
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+				return
+			}
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	if !s.begin(w, r, delay) {
 		return
 	}
 	if decodeErr != nil {
@@ -215,7 +314,25 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	message := map[string]any{"role": "assistant", "content": ""}
+	if text != nil {
+		if t, ok := text(c); ok {
+			message["content"] = t
+			writeJSON(w, http.StatusOK, map[string]any{"model": req.Model, "message": message, "done": true})
+			return
+		}
+	}
+	var scripted map[string]any
+	if script != nil && ((len(req.Tools) > 0 && s.opts.Tools != ToolsUnsupported) || (c.Format && len(req.Tools) == 0)) {
+		scripted = script(c)
+	}
 	switch {
+	case scripted != nil && len(req.Tools) == 0:
+		answer, _ := json.Marshal(scripted)
+		message["content"] = string(answer)
+	case scripted != nil:
+		message["tool_calls"] = []any{map[string]any{"function": map[string]any{
+			"name": c.Tool, "arguments": scripted,
+		}}}
 	case len(req.Tools) > 0 && s.opts.Tools == ToolsUnsupported:
 		s.fail(w, r, http.StatusBadRequest, "registry.ollama.ai/library/"+req.Model+" does not support tools")
 		return

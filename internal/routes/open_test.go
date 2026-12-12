@@ -1,0 +1,405 @@
+package routes
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/couchnighthq/couchnight-cue/internal/ask"
+	"github.com/couchnighthq/couchnight-cue/internal/modelclient"
+	"github.com/couchnighthq/couchnight-cue/internal/profilestore"
+	"github.com/couchnighthq/couchnight-cue/internal/provider/fakeollama"
+)
+
+const funnyAsk = "something funny under two hours"
+
+func item(id, title string, runtime int, genres ...string) map[string]any {
+	if genres == nil {
+		genres = []string{}
+	}
+	return map[string]any{
+		"item_id": id, "media_type": "movie", "title": title, "year": 2010, "runtime_minutes": runtime,
+		"rating": "PG-13", "genres": genres, "overview": "About " + title + ".", "poster_url": "/img/" + id + ".jpg",
+	}
+}
+
+// userContent decodes the JSON the model client sent as the user message.
+func userContent(t *testing.T, c fakeollama.Chat) map[string]any {
+	t.Helper()
+	var body struct {
+		Messages []struct{ Role, Content string } `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(c.Body), &body); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range body.Messages {
+		if m.Role == "user" {
+			var out map[string]any
+			if err := json.Unmarshal([]byte(m.Content), &out); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+	}
+	t.Fatal("chat request has no user message")
+	return nil
+}
+
+// script makes the fake model answer understand with understand(ask, user
+// content), and pick by picking every candidate plus extra ids, with a reply
+// and two follow-up chips.
+func (h *harness) script(understand func(ask string, u map[string]any) map[string]any, extra ...string) {
+	h.model.SetScript(func(c fakeollama.Chat) map[string]any {
+		u := userContent(h.t, c)
+		askText, _ := u["ask"].(string)
+		if c.Tool == modelclient.ToolUnderstand {
+			return understand(askText, u)
+		}
+		var picks []any
+		for _, id := range extra {
+			picks = append(picks, map[string]any{"item_id": id, "reason": "Extra pick."})
+		}
+		cands, _ := u["candidates"].([]any)
+		for _, x := range cands {
+			id := x.(map[string]any)["item_id"]
+			picks = append(picks, map[string]any{"item_id": id, "reason": "It fits what you asked for."})
+		}
+		return map[string]any{"picks": picks, "reply": "Here are some picks. They should fit. Enjoy the night.", "suggestions": []any{"Shorter", "Something newer"}}
+	})
+}
+
+// poll waits until the ask is no longer thinking.
+func (h *harness) poll(id string, who viewer) response {
+	h.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		r := h.do("GET", "/v1/asks/"+id, who, nil)
+		if r.status != 200 {
+			h.t.Fatalf("poll = %d %s", r.status, r.raw)
+		}
+		if r.body["status"] != "thinking" {
+			return r
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("ask %s still thinking after 5 seconds", id)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// supply answers one step with items; nil means ok with no items.
+type supply func(step map[string]any) []map[string]any
+
+// run drives an ask to its end, answering every round with sup, and
+// returns the final poll and every round's steps.
+func (h *harness) run(id string, who viewer, sup supply) (response, [][]map[string]any) {
+	h.t.Helper()
+	var rounds [][]map[string]any
+	for range ask.MaxRounds + 1 {
+		r := h.poll(id, who)
+		if r.body["status"] != "needs_steps" {
+			return r, rounds
+		}
+		st := steps(h.t, r)
+		rounds = append(rounds, st)
+		var rs []map[string]any
+		for _, s := range st {
+			rs = append(rs, found(s["step_id"].(string), sup(s)...))
+		}
+		if post := h.do("POST", "/v1/asks/"+id+"/results", who, results(int(r.body["round"].(float64)), rs...)); post.status != 202 {
+			h.t.Fatalf("POST results = %d %s", post.status, post.raw)
+		}
+	}
+	h.t.Fatalf("ask %s asked for more than %d rounds", id, ask.MaxRounds)
+	return response{}, nil
+}
+
+func query(s map[string]any) string {
+	q, _ := s["params"].(map[string]any)["query"].(string)
+	return q
+}
+
+// funnyLibrary answers the steps of the funny ask: round 1 word search
+// items w1 and w2, then candidates.
+func funnyLibrary(s map[string]any) []map[string]any {
+	switch {
+	case s["kind"] == "search_catalog" && query(s) == funnyAsk:
+		return []map[string]any{item("w1", "Something Wild", 110, "Comedy"), item("w2", "Funny Farm", 100, "Comedy"), item("wh", "Funny Games", 108, "Horror")}
+	case s["kind"] == "search_catalog" && query(s) == "funny":
+		return []map[string]any{item("c1", "Game Night", 100, "Comedy"), item("long1", "Long Comedy", 150, "Comedy"), item("c2", "Short Laughs", 85, "Comedy")}
+	case s["kind"] == "for_you":
+		return []map[string]any{item("c3", "Heist Fun", 95, "Comedy", "Crime"), item("nort", "No Runtime", 0, "Comedy")}
+	case s["kind"] == "watch_tonight":
+		return []map[string]any{item("c4", "Late Show", 118, "Comedy"), item("h1", "Scream Night", 90, "Horror")}
+	}
+	return nil
+}
+
+func understandFunny(askText string, _ map[string]any) map[string]any {
+	f := map[string]any{"query": "funny", "runtime_max": 120, "genres": []any{"Comedy"}}
+	if strings.Contains(askText, "90 minutes") {
+		f["runtime_max"] = 90
+	}
+	if strings.Contains(strings.ToLower(askText), "never want horror") {
+		f["remember_avoid_genres"] = []any{"Horror"}
+	}
+	return f
+}
+
+func cardList(t *testing.T, r response) []map[string]any {
+	t.Helper()
+	raw, _ := r.body["cards"].([]any)
+	var out []map[string]any
+	for _, c := range raw {
+		out = append(out, c.(map[string]any))
+	}
+	return out
+}
+
+func ids(cards []map[string]any) []string {
+	var out []string
+	for _, c := range cards {
+		out = append(out, c["item_id"].(string))
+	}
+	return out
+}
+
+func TestOpenAskReturnsCheckedCards(t *testing.T) {
+	h := newHarness(t)
+	h.script(understandFunny, "ghost", "long1")
+	id := h.startAsk(profileA, map[string]any{"text": funnyAsk})
+	r, rounds := h.run(id, profileA, funnyLibrary)
+
+	if len(rounds) != 2 {
+		t.Fatalf("rounds = %v, want the word search and one candidate round", rounds)
+	}
+	var kinds []string
+	for _, s := range rounds[1] {
+		kinds = append(kinds, s["kind"].(string))
+	}
+	for _, k := range []string{"search_catalog", "for_you", "watch_tonight"} {
+		if !slices.Contains(kinds, k) {
+			t.Fatalf("round 2 kinds = %v, want %s", kinds, k)
+		}
+	}
+	if r.body["status"] != "done" {
+		t.Fatalf("answer = %s, want done", r.raw)
+	}
+	cards := cardList(t, r)
+	if len(cards) < 3 || len(cards) > 6 {
+		t.Fatalf("got %d cards, want 3 to 6: %s", len(cards), r.raw)
+	}
+	posted := []string{"c1", "c2", "c3", "c4", "h1"}
+	for _, c := range cards {
+		if !slices.Contains(posted, c["item_id"].(string)) {
+			t.Errorf("card %v is not from the posted candidates, or breaks the runtime limit", c["item_id"])
+		}
+		if c["runtime_minutes"].(float64) > 120 || c["reason"] == "" || c["kind"] != "play" {
+			t.Errorf("card %v breaks the runtime filter or has no reason", c)
+		}
+	}
+	if s, _ := r.body["suggestions"].([]any); len(s) == 0 {
+		t.Fatalf("suggestions = %v, want chips", r.body["suggestions"])
+	}
+}
+
+func TestModelWorkRunsInBackground(t *testing.T) {
+	h := newHarness(t)
+	h.script(understandFunny)
+	h.model.SetChatDelay(400 * time.Millisecond)
+	id := h.startAsk(profileA, map[string]any{"text": funnyAsk})
+	st := steps(t, h.do("GET", "/v1/asks/"+id, profileA, nil))
+
+	start := time.Now()
+	post := h.do("POST", "/v1/asks/"+id+"/results", profileA, results(1, found(st[0]["step_id"].(string), funnyLibrary(st[0])...)))
+	if post.status != 202 || time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("POST results = %d after %v, want 202 before the model answers", post.status, time.Since(start))
+	}
+	if r := h.do("GET", "/v1/asks/"+id, profileA, nil); r.body["status"] != "thinking" {
+		t.Fatalf("poll while the model works = %s, want thinking", r.raw)
+	}
+	if r := h.poll(id, profileA); r.body["status"] != "needs_steps" {
+		t.Fatalf("poll after the model answered = %s, want needs_steps", r.raw)
+	}
+}
+
+func TestExactAskSkipsModel(t *testing.T) {
+	h := newHarness(t)
+	h.script(understandFunny)
+	id := h.startAsk(profileA, map[string]any{"text": "The Incredibles"})
+	r, _ := h.run(id, profileA, func(map[string]any) []map[string]any { return []map[string]any{incredibles("9")} })
+	if r.body["status"] != "done" || len(cardList(t, r)) != 1 {
+		t.Fatalf("answer = %s, want one Play card", r.raw)
+	}
+	if n := len(h.model.Chats()); n != 0 {
+		t.Fatalf("the model got %d requests, want none", n)
+	}
+	if n := h.state.Writes(); n != 0 {
+		t.Fatalf("the exact ask wrote instance state %d times, want none", n)
+	}
+}
+
+func TestNamedTitleAsksSimilar(t *testing.T) {
+	h := newHarness(t)
+	h.script(func(string, map[string]any) map[string]any {
+		return map[string]any{"reference_title": "Arcane"}
+	}, "arc")
+	arcane := item("arc", "Arcane", 40, "Animation")
+	id := h.startAsk(profileA, map[string]any{"text": "something like Arcane"})
+	r, rounds := h.run(id, profileA, func(s map[string]any) []map[string]any {
+		switch {
+		case s["kind"] == "search_catalog" && query(s) == "Arcane":
+			return []map[string]any{arcane}
+		case s["kind"] == "similar":
+			return []map[string]any{item("s1", "Castlevania", 25, "Animation"), arcane}
+		}
+		return nil
+	})
+	if len(rounds) != 3 {
+		t.Fatalf("rounds = %v, want 3", rounds)
+	}
+	sim := rounds[2][0]
+	if sim["kind"] != "similar" || sim["params"].(map[string]any)["item_id"] != "arc" {
+		t.Fatalf("round 3 = %v, want similar for arc", rounds[2])
+	}
+	if got := ids(cardList(t, r)); !slices.Equal(got, []string{"s1"}) {
+		t.Fatalf("cards = %v, want s1 only: the named title itself is never a card", got)
+	}
+}
+
+// askFunny runs the funny ask to its end and returns the answer.
+func (h *harness) askFunny(who viewer, text, conversationID string) response {
+	h.t.Helper()
+	body := map[string]any{"text": text}
+	if conversationID != "" {
+		body["conversation_id"] = conversationID
+	}
+	r, _ := h.run(h.startAsk(who, body), who, funnyLibrary)
+	if r.body["status"] != "done" {
+		h.t.Fatalf("answer = %s, want done", r.raw)
+	}
+	return r
+}
+
+func TestFollowUpNarrowsAndSuggests(t *testing.T) {
+	h := newHarness(t)
+	h.script(understandFunny)
+	first := h.askFunny(profileA, funnyAsk, "")
+	conv := first.body["conversation_id"].(string)
+
+	before := len(h.model.Chats())
+	id := h.startAsk(profileA, map[string]any{"text": "under 90 minutes, please", "conversation_id": conv})
+	r, rounds := h.run(id, profileA, funnyLibrary)
+	for _, s := range rounds[0] {
+		if query(s) == "under 90 minutes, please" {
+			t.Fatalf("follow-up round 1 = %v, want no word search", rounds[0])
+		}
+	}
+	if r.body["conversation_id"] != conv {
+		t.Fatalf("conversation_id = %v, want %s", r.body["conversation_id"], conv)
+	}
+	u := userContent(t, h.model.Chats()[before])
+	turns, _ := u["earlier_turns"].([]any)
+	if len(turns) != 1 || turns[0].(map[string]any)["ask"] != funnyAsk {
+		t.Fatalf("model got earlier turns %v, want the first ask", u["earlier_turns"])
+	}
+	cards := cardList(t, r)
+	if len(cards) == 0 {
+		t.Fatalf("no cards: %s", r.raw)
+	}
+	for _, c := range cards {
+		if c["runtime_minutes"].(float64) > 90 {
+			t.Errorf("card %v is over 90 minutes", c["item_id"])
+		}
+	}
+	if s, _ := r.body["suggestions"].([]any); len(s) == 0 {
+		t.Fatalf("suggestions = %v, want chips", r.body["suggestions"])
+	}
+}
+
+func TestStatedPreferenceAppliesToLaterAsk(t *testing.T) {
+	h := newHarness(t)
+	h.script(understandFunny, "h1")
+	h.askFunny(profileA, "I never want horror. What should I watch?", "")
+	r := h.askFunny(profileA, "something to watch tonight", "")
+	if got := ids(cardList(t, r)); slices.Contains(got, "h1") || len(got) == 0 {
+		t.Fatalf("cards = %v, want some and no horror", got)
+	}
+}
+
+func TestLocalGenreNameIsMatched(t *testing.T) {
+	h := newHarness(t)
+	var offered bool
+	h.script(func(askText string, u map[string]any) map[string]any {
+		names, _ := u["genre_names"].([]any)
+		if strings.Contains(askText, "jamais") {
+			offered = slices.Contains(names, any("Horreur"))
+			return map[string]any{"remember_avoid_genres": []any{"Horror", "Horreur"}}
+		}
+		return map[string]any{"query": "film"}
+	}, "fr1")
+	french := func(s map[string]any) []map[string]any {
+		if s["kind"] == "search_catalog" && query(s) == "film" {
+			return []map[string]any{item("fr1", "La Nuit", 90, "Horreur"), item("fr2", "Le Rire", 90, "Comédie")}
+		}
+		if s["kind"] == "search_catalog" {
+			return []map[string]any{item("x1", "Les Yeux", 90, "Horreur")}
+		}
+		return nil
+	}
+	r, _ := h.run(h.startAsk(profileA, map[string]any{"text": "je ne veux jamais d'horreur"}), profileA, french)
+	if r.body["status"] != "done" || !offered {
+		t.Fatalf("answer = %s, offered Horreur = %v; want done with Horreur in the genre list", r.raw, offered)
+	}
+	r, _ = h.run(h.startAsk(profileA, map[string]any{"text": "un film ce soir"}), profileA, french)
+	if got := ids(cardList(t, r)); slices.Contains(got, "fr1") || !slices.Contains(got, "fr2") {
+		t.Fatalf("cards = %v, want fr2 and no Horreur title", got)
+	}
+	var e profilestore.Entry
+	_ = json.Unmarshal(h.state.Value(profilestore.Key(profileA.userID, profileA.profileID)), &e)
+	if !slices.Contains(e.SeenGenres, "Horreur") {
+		t.Fatalf("seen genres = %v, want Horreur", e.SeenGenres)
+	}
+}
+
+func TestModelDownReturnsWordSearchCards(t *testing.T) {
+	h := newHarness(t)
+	h.script(understandFunny)
+	h.askFunny(profileA, "I never want horror", "")
+	h.model.SetDown(true)
+
+	r := h.askFunny(profileA, funnyAsk, "")
+	cards := cardList(t, r)
+	// "Something Wild" shares only the stop word "something" with the ask,
+	// so only "Funny Farm" is left; "Funny Games" is horror.
+	if got := ids(cards); !slices.Equal(got, []string{"w2"}) {
+		t.Fatalf("cards = %v, want the word search result w2 only: no horror title, none without a word of the ask", got)
+	}
+	for _, c := range cards {
+		if c["reason"] != ask.ReasonWords {
+			t.Errorf("reason = %q, want %q", c["reason"], ask.ReasonWords)
+		}
+	}
+	if s, _ := r.body["suggestions"].([]any); len(s) != 0 {
+		t.Fatalf("suggestions = %v, want none", s)
+	}
+}
+
+func TestAskAnswersWhenSaveFails(t *testing.T) {
+	h := newHarness(t)
+	h.script(understandFunny)
+	h.state.ForceConflicts(3)
+	r := h.askFunny(profileA, funnyAsk, "")
+	if len(cardList(t, r)) == 0 || h.state.Keys() != 0 {
+		t.Fatalf("after three conflicts: %s with %d keys saved, want cards and nothing saved", r.raw, h.state.Keys())
+	}
+
+	h.askFunny(profileB, funnyAsk, "")
+	h.state.SetMaxKeys(1)
+	r = h.askFunny(profileA, funnyAsk, "")
+	if len(cardList(t, r)) == 0 || h.state.Keys() != 1 {
+		t.Fatalf("at the key limit: %s with %d keys, want cards and only profile B's key", r.raw, h.state.Keys())
+	}
+}

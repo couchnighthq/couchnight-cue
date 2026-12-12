@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/httproute"
 
 	"github.com/couchnighthq/couchnight-cue/internal/ask"
+	"github.com/couchnighthq/couchnight-cue/internal/profilestore"
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
 )
 
@@ -22,6 +24,23 @@ const (
 
 const asksPath = "/v1/asks"
 
+// AskDeps is what the ask routes need.
+type AskDeps struct {
+	// Jobs keeps the ask jobs in memory.
+	Jobs *ask.Store
+	// Settings are the running provider settings.
+	Settings *settings.Holder
+	// Profiles keeps each profile's memory and conversations. Nil means Cue
+	// remembers nothing.
+	Profiles *profilestore.Store
+	// Model reads open asks and picks titles. Nil means open asks get the
+	// word-search answer.
+	Model ask.Model
+	// Log gets failed steps and fallback answers (ask.Asker.Log). Nil logs
+	// nothing.
+	Log *slog.Logger
+}
+
 // RegisterAsk adds the status and ask routes to r: GET /v1/status,
 // POST /v1/asks, GET /v1/asks/* and POST /v1/asks/*. The two "/*" routes
 // split the ask id and "/results" from the path themselves and send any
@@ -29,9 +48,12 @@ const asksPath = "/v1/asks"
 //
 // Each ask handler takes the caller's account and profile only from Silo's
 // X-Silo-User-Id and X-Silo-Profile-Id headers, and answers no_profile
-// before reading the body when Silo verified no profile.
-func RegisterAsk(r *Router, store *ask.Store, s *settings.Holder) {
-	h := &askHandlers{store: store, settings: s}
+// before reading the body when Silo verified no profile. Model work runs in
+// the background, so every route answers at once.
+func RegisterAsk(r *Router, d AskDeps) {
+	h := &askHandlers{store: d.Jobs, settings: d.Settings, asker: &ask.Asker{
+		Jobs: d.Jobs, Settings: d.Settings, Profiles: d.Profiles, Model: d.Model, Log: d.Log,
+	}}
 	r.Register("GET", "/v1/status", h.status)
 	r.Register("POST", asksPath, h.create)
 	r.Register("GET", asksPath+"/*", h.get)
@@ -41,6 +63,7 @@ func RegisterAsk(r *Router, store *ask.Store, s *settings.Holder) {
 type askHandlers struct {
 	store    *ask.Store
 	settings *settings.Holder
+	asker    *ask.Asker
 }
 
 // owner returns who is asking, from Silo's headers only.
@@ -60,7 +83,7 @@ func (h *askHandlers) status(context.Context, *pluginv1.HandleHTTPRequest) *plug
 	return jsonResponse(200, map[string]bool{"provider_ready": ready})
 }
 
-func (h *askHandlers) create(_ context.Context, req *pluginv1.HandleHTTPRequest) *pluginv1.HandleHTTPResponse {
+func (h *askHandlers) create(ctx context.Context, req *pluginv1.HandleHTTPRequest) *pluginv1.HandleHTTPResponse {
 	o, ok := owner(req)
 	if !ok {
 		return errorResponse(403, codeNoProfile)
@@ -72,7 +95,7 @@ func (h *askHandlers) create(_ context.Context, req *pluginv1.HandleHTTPRequest)
 	if err := json.Unmarshal(req.GetBody(), &body); err != nil {
 		return badRequest("the body must be JSON with a text field")
 	}
-	job, err := h.store.Create(o, body.Text, body.ConversationID)
+	job, err := h.asker.Start(ctx, o, body.Text, body.ConversationID)
 	if err != nil {
 		return badRequest(err.Error())
 	}
@@ -125,7 +148,7 @@ func (h *askHandlers) results(_ context.Context, req *pluginv1.HandleHTTPRequest
 	if err := json.Unmarshal(req.GetBody(), &body); err != nil {
 		return badRequest("the body must be JSON with round and results")
 	}
-	if err := h.store.SubmitResults(o, id, body.Round, body.Results); err != nil {
+	if err := h.asker.SubmitResults(o, id, body.Round, body.Results); err != nil {
 		return storeError(err)
 	}
 	return jsonResponse(202, struct{}{})
