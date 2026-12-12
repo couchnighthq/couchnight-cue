@@ -20,7 +20,7 @@ Profile ids repeat across accounts, so Cue keys anything per profile by account 
 
 ## Routes
 
-All routes use Silo access `authenticated`: any signed-in account. Each has Silo's 10 second limit and no streaming. Bodies are JSON unless noted.
+The ask routes and the page use Silo access `authenticated`: any signed-in account. The model list is an `admin` route (see "Admin routes" below). Each has Silo's 10 second limit and no streaming. Bodies are JSON unless noted.
 
 | Route | Who | Request | Answer |
 |---|---|---|---|
@@ -125,6 +125,16 @@ Cue keeps one entry per account and profile in Silo's instance state, under `pro
 - Only lasting preferences ("I never want horror", "I love heists") are remembered, as genres to avoid and liked genres. A one-off ("not animated") narrows only that ask. The model forgets a preference when told the opposite.
 - The model may name genres only from Silo's genre names plus the names Cue has seen in this profile's results, so a library tagged "Horreur" can be matched. A preference that is not a genre ("no Adam Sandler") is not saved, and the reply says Cue can only remember genres.
 - Cue saves the turn before the ask ends. When saving fails, the ask still ends with its answer, and that turn is not saved.
+
+### Admin routes
+
+Silo answers 401 to a caller who is not signed in and 403 to a signed-in non-admin before an `admin` route reaches Cue. Cue also answers 403 `{"error":"admin_only"}` when `X-Silo-User-Role` is not `admin`.
+
+| Method and path | Access | What it does |
+|---|---|---|
+| `GET /v1/admin/models` | admin | Lists the saved provider's chat models within 8 seconds as `{"success", "message", "options": [{"value", "label"}]}`, sorted, with the model id as both `value` and `label`. This is the live-options shape CouchNight web's plugin settings form reads for the Model dropdown (couchnighthq/couchnight-web#10). A provider that lists none gives `success: true`, `options: []` and "The provider lists no chat models. Type the model name instead." A failure gives `success: false` and Cue's own message, never the provider's text. |
+
+Every route request, whatever its path, also starts a background load of the saved model when the provider has not loaded it (see `internal/warm` and the README's "Loading the model").
 
 ## Ask jobs
 

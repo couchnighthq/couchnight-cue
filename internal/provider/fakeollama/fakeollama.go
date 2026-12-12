@@ -1,10 +1,20 @@
 // Package fakeollama is a fake Ollama server for Cue's tests. It answers the
-// three Ollama calls Cue makes (/api/version, /api/tags, /api/chat) from a
-// fixed list of models, and each test switches how it behaves: whether the
-// models can call tools, whether it wants an API key, and how long it waits
-// before answering. A test can also script the tool call each chat request
-// gets (SetScript), read every chat request it received (Chats), and make
-// the server drop every chat request as if it were down (SetDown).
+// Ollama calls Cue makes (/api/version, /api/tags, /api/chat, /api/ps and
+// /api/generate) from a fixed list of models, and each test switches how it
+// behaves: whether the models can call tools, whether it wants an API key,
+// how long it waits before answering, and whether the models start loaded
+// into memory.
+//
+// Like Ollama, the fake loads a model into memory on its first chat or load
+// request. When the caller of that request gives up before the load ends,
+// the fake counts an aborted load and the model stays unloaded, which is what
+// Ollama does ("client connection closed before llama-server finished
+// loading, aborting load").
+//
+// A test can also script the tool call each chat request gets (SetScript),
+// read every chat request it received (Chats), make the server drop every
+// chat request as if it were down (SetDown), and change the chat delay
+// (SetChatDelay).
 package fakeollama
 
 import (
@@ -43,6 +53,15 @@ type Options struct {
 	// VersionDelay, TagsDelay and ChatDelay hold each answer back. A request
 	// whose caller gives up stops waiting at once.
 	VersionDelay, TagsDelay, ChatDelay time.Duration
+	// Cold makes every model start unloaded. Otherwise every model in Models
+	// starts loaded, and /api/ps lists them all.
+	Cold bool
+	// LoadDelay is how long a chat or load request on an unloaded model waits
+	// for the model to load.
+	LoadDelay time.Duration
+	// LoadFailures makes the first N load requests (/api/generate) answer
+	// 500 without loading the model.
+	LoadFailures int
 }
 
 // Server is a running fake. URL is its base address.
@@ -53,6 +72,10 @@ type Server struct {
 	mu        sync.Mutex
 	auth      []string
 	chats     int
+	loads     int
+	aborted   int
+	failed    int
+	loaded    map[string]bool
 	log       []Chat
 	script    func(Chat) map[string]any
 	down      bool
@@ -100,11 +123,18 @@ func (s *Server) Chats() []Chat {
 
 // New starts a fake with opts. Call Close when done.
 func New(opts Options) *Server {
-	s := &Server{opts: opts}
+	s := &Server{opts: opts, loaded: map[string]bool{}}
+	if !opts.Cold {
+		for _, m := range opts.Models {
+			s.loaded[m] = true
+		}
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/version", s.version)
 	mux.HandleFunc("GET /api/tags", s.tags)
 	mux.HandleFunc("POST /api/chat", s.chat)
+	mux.HandleFunc("GET /api/ps", s.ps)
+	mux.HandleFunc("POST /api/generate", s.generate)
 	s.Server = httptest.NewServer(mux)
 	return s
 }
@@ -122,6 +152,36 @@ func (s *Server) ChatCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.chats
+}
+
+// Loads returns how many load requests (/api/generate) the fake received.
+func (s *Server) Loads() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loads
+}
+
+// AbortedLoads returns how many loads stopped because their caller gave up
+// before the model finished loading.
+func (s *Server) AbortedLoads() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.aborted
+}
+
+// IsLoaded reports whether model is loaded into memory now.
+func (s *Server) IsLoaded(model string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loaded[s.name(model)]
+}
+
+// Unload removes model from memory, as Ollama does when its keep-alive
+// time runs out.
+func (s *Server) Unload(model string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.loaded, s.name(model))
 }
 
 // begin records the request, waits out delay, and checks the key. It
@@ -223,6 +283,9 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusNotFound, "model '"+req.Model+"' not found")
 		return
 	}
+	if !s.load(r, req.Model) {
+		return
+	}
 	var scripted map[string]any
 	if script != nil && len(req.Tools) > 0 && s.opts.Tools != ToolsUnsupported {
 		scripted = script(c)
@@ -247,6 +310,89 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"model": req.Model, "message": message, "done": true})
 }
 
+// ps lists the loaded models, as Ollama's /api/ps does.
+func (s *Server) ps(w http.ResponseWriter, r *http.Request) {
+	if !s.begin(w, r, 0) {
+		return
+	}
+	type model struct {
+		Name  string `json:"name"`
+		Model string `json:"model"`
+	}
+	models := []model{}
+	s.mu.Lock()
+	for _, m := range s.opts.Models {
+		if s.loaded[m] {
+			models = append(models, model{Name: m, Model: m})
+		}
+	}
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"models": models})
+}
+
+// generate answers a load request: a generate call with no prompt, which
+// Ollama answers once the model is in memory.
+func (s *Server) generate(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.loads++
+	s.mu.Unlock()
+	var req struct {
+		Model string `json:"model"`
+	}
+	decodeErr := json.NewDecoder(r.Body).Decode(&req)
+	if !s.begin(w, r, 0) {
+		return
+	}
+	s.mu.Lock()
+	fail := s.failed < s.opts.LoadFailures
+	if fail {
+		s.failed++
+	}
+	s.mu.Unlock()
+	switch {
+	case decodeErr != nil:
+		s.fail(w, r, http.StatusBadRequest, "invalid JSON")
+		return
+	case !s.has(req.Model):
+		s.fail(w, r, http.StatusNotFound, "model '"+req.Model+"' not found")
+		return
+	case fail:
+		s.fail(w, r, http.StatusInternalServerError, "llama runner process has terminated")
+		return
+	}
+	if !s.load(r, req.Model) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"model": req.Model, "response": "", "done": true, "done_reason": "load"})
+}
+
+// load waits LoadDelay for an unloaded model and marks it loaded. When the
+// caller gives up first it counts an aborted load, leaves the model unloaded
+// and returns false.
+func (s *Server) load(r *http.Request, model string) bool {
+	name := s.name(model)
+	s.mu.Lock()
+	ready := s.loaded[name]
+	s.mu.Unlock()
+	if ready {
+		return true
+	}
+	if s.opts.LoadDelay > 0 {
+		select {
+		case <-time.After(s.opts.LoadDelay):
+		case <-r.Context().Done():
+			s.mu.Lock()
+			s.aborted++
+			s.mu.Unlock()
+			return false
+		}
+	}
+	s.mu.Lock()
+	s.loaded[name] = true
+	s.mu.Unlock()
+	return true
+}
+
 // has reports whether the fake lists model; an untagged name matches ":latest".
 func (s *Server) has(model string) bool {
 	for _, m := range s.opts.Models {
@@ -255,6 +401,22 @@ func (s *Server) has(model string) bool {
 		}
 	}
 	return false
+}
+
+// name returns the listed name model refers to: itself, or model+":latest"
+// for an untagged name that only matches that.
+func (s *Server) name(model string) string {
+	for _, m := range s.opts.Models {
+		if m == model {
+			return m
+		}
+	}
+	for _, m := range s.opts.Models {
+		if m == model+":latest" {
+			return m
+		}
+	}
+	return model
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

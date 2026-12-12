@@ -5,6 +5,9 @@
 //   - GET  /api/tags     lists the models Ollama has pulled.
 //   - POST /api/chat     runs one chat turn; with "stream": false Ollama
 //     answers once, with the whole message.
+//   - GET  /api/ps       lists the models loaded into memory.
+//   - POST /api/generate with a model and no prompt loads the model into
+//     memory and answers once it is loaded.
 //
 // Ollama itself has no API keys. When the owner sets one, Cue sends it as a
 // Bearer header, for an Ollama that sits behind a proxy which checks keys.
@@ -31,6 +34,9 @@ func init() {
 		return &Adapter{base: base, apiKey: apiKey, client: client}
 	})
 }
+
+// Ollama loads a model into memory on first use, so the adapter is a Loader.
+var _ provider.Loader = (*Adapter)(nil)
 
 // Adapter talks to one Ollama server.
 type Adapter struct {
@@ -98,6 +104,69 @@ func (a *Adapter) ListModels(ctx context.Context) ([]provider.Model, error) {
 		}
 	}
 	return out, nil
+}
+
+// Loaded reports whether Ollama holds model in memory, from /api/ps. A name
+// without a tag matches the ":latest" model, as Ollama does.
+func (a *Adapter) Loaded(ctx context.Context, model string) (bool, error) {
+	status, body, err := a.do(ctx, http.MethodGet, "/api/ps", nil, true)
+	if err != nil {
+		return false, err
+	}
+	if err := keyError(status); err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, fmt.Errorf("%w: /api/ps answered %d", provider.ErrNotProvider, status)
+	}
+	var ps struct {
+		Models []struct {
+			Name  string `json:"name"`
+			Model string `json:"model"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(body, &ps); err != nil {
+		return false, fmt.Errorf("%w: /api/ps answer is not JSON", provider.ErrNotProvider)
+	}
+	alt := ""
+	if !strings.Contains(model, ":") {
+		alt = model + ":latest"
+	}
+	for _, m := range ps.Models {
+		for _, id := range []string{m.Name, m.Model} {
+			if id != "" && (id == model || id == alt) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// loadBody is a generate request with no prompt, which makes Ollama load the
+// model and answer without generating anything. It sets no keep_alive, so
+// the Ollama server's own keep-alive time (5 minutes by default) applies.
+type loadBody struct {
+	Model  string `json:"model"`
+	Stream bool   `json:"stream"`
+}
+
+// Load asks Ollama to load model into memory and waits until it has.
+func (a *Adapter) Load(ctx context.Context, model string) error {
+	payload, err := json.Marshal(loadBody{Model: model, Stream: false})
+	if err != nil {
+		return fmt.Errorf("encode load request: %w", err)
+	}
+	status, _, err := a.do(ctx, http.MethodPost, "/api/generate", payload, true)
+	if err != nil {
+		return err
+	}
+	if err := keyError(status); err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("ollama load answered %d", status)
+	}
+	return nil
 }
 
 type chatTool struct {

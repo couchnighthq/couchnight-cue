@@ -39,8 +39,8 @@ func TestParseDefaultsAndValues(t *testing.T) {
 			"api_key":       "sk-secret",
 			"cloud_private": false,
 			"chattiness":    "brief",
+			"model":         "qwen3:32b",
 		}),
-		entry(t, ModelEntryKey, map[string]any{"model": "qwen3:32b"}),
 	})
 	want = Settings{
 		Provider:     "ollama",
@@ -68,8 +68,8 @@ func TestParseBadValuesFallBack(t *testing.T) {
 			"api_key":       []any{"x"},
 			"cloud_private": "yes",
 			"chattiness":    "loud",
+			"model":         7.0,
 		}),
-		entry(t, ModelEntryKey, map[string]any{"model": 7.0}),
 		nil,
 		{Key: "unknown"},
 	})
@@ -94,13 +94,43 @@ func TestParseBadValuesFallBack(t *testing.T) {
 
 	var h Holder
 	err := h.Configure(context.Background(), []*pluginv1.ConfigEntry{
-		entry(t, EntryKey, map[string]any{"chattiness": 3.0, "address": nil}),
-		entry(t, ModelEntryKey, map[string]any{"model": map[string]any{"x": 1.0}}),
+		entry(t, EntryKey, map[string]any{"chattiness": 3.0, "address": nil, "model": map[string]any{"x": 1.0}}),
 	})
 	if err != nil {
 		t.Fatalf("Configure returned %v, want nil", err)
 	}
 	if h.Settings() != Parse(nil) {
 		t.Fatalf("Holder after bad values = %+v, want defaults", h.Settings())
+	}
+}
+
+func TestParseReadsModelFromSettingsEntry(t *testing.T) {
+	got := Parse([]*pluginv1.ConfigEntry{entry(t, EntryKey, map[string]any{"model": "  qwen3:32b  "})})
+	if got.Model != "qwen3:32b" {
+		t.Fatalf("model = %q, want qwen3:32b from the settings entry, trimmed", got.Model)
+	}
+	for name, value := range map[string]map[string]any{
+		"absent": {"address": "http://ollama.test:11434"},
+		"blank":  {"model": "   "},
+	} {
+		got := Parse([]*pluginv1.ConfigEntry{entry(t, EntryKey, value)})
+		if got.Model != DefaultModel || DefaultModel != "gemma4:26b" {
+			t.Fatalf("%s model = %q, want the default gemma4:26b", name, got.Model)
+		}
+	}
+}
+
+func TestParseIgnoresOldModelEntry(t *testing.T) {
+	// Before the model moved into the settings entry, Silo stored it in an
+	// entry of its own named "model". Silo still sends that stored entry.
+	old := entry(t, "model", map[string]any{"model": "qwen3:32b"})
+
+	got := Parse([]*pluginv1.ConfigEntry{old})
+	if got.Model != DefaultModel {
+		t.Fatalf("model with only the old entry = %q, want the default %q", got.Model, DefaultModel)
+	}
+	got = Parse([]*pluginv1.ConfigEntry{entry(t, EntryKey, map[string]any{"model": "llama3.2:3b"}), old})
+	if got.Model != "llama3.2:3b" {
+		t.Fatalf("model = %q, want llama3.2:3b from the settings entry", got.Model)
 	}
 }

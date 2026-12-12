@@ -9,7 +9,7 @@
 //
 // The first check that fails marks the later ones "not run". Silo runs the
 // check when the owner presses Test connection on Cue's settings form (see
-// Server); Cue's model page runs it after a save.
+// Server).
 //
 // Messages never contain the API key or the address, and never repeat the
 // provider's own error text, which can echo the key.
@@ -152,7 +152,7 @@ func Run(ctx context.Context, s settings.Settings, client *http.Client) Report {
 
 	// 3. The model is in the list.
 	if !hasModel(models, s.Model) {
-		return fail(2, fmt.Sprintf("model %s not found", s.Model))
+		return fail(2, modelNotFound(s.Model, provider.ChatModelIDs(models)))
 	}
 	pass(2, MsgPassed)
 
@@ -203,6 +203,25 @@ func early(ctx context.Context, err error, s settings.Settings) string {
 	default:
 		return MsgUnreachable
 	}
+}
+
+// maxListed is how many model ids the "model not found" message names.
+const maxListed = 20
+
+// modelNotFound words a missing model and names the provider's chat models,
+// so an owner on Silo's own web app, which has no model dropdown, sees the
+// choices: "model gemma4:26x not found; the provider has gemma4:26b,
+// qwen3:32b". After 20 ids it adds "and N more".
+func modelNotFound(model string, chat []string) string {
+	msg := fmt.Sprintf("model %s not found; ", model)
+	if len(chat) == 0 {
+		return msg + "the provider lists no chat models"
+	}
+	msg += "the provider has "
+	if len(chat) <= maxListed {
+		return msg + strings.Join(chat, ", ")
+	}
+	return msg + strings.Join(chat[:maxListed], ", ") + fmt.Sprintf(" and %d more", len(chat)-maxListed)
 }
 
 // hasModel reports whether want is in models. A name without a tag matches
