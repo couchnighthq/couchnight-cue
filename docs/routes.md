@@ -20,4 +20,10 @@ Profile ids repeat across accounts, so Cue keys anything per profile by account 
 
 ## Routes
 
-None yet.
+Silo answers 401 to a caller who is not signed in and 403 to a signed-in non-admin before an `admin` route reaches Cue. Cue also answers 403 `{"error":"admin_only"}` when `X-Silo-User-Role` is not `admin`.
+
+| Method and path | Access | What it does |
+|---|---|---|
+| `GET /v1/admin/models` | admin | Lists the saved provider's chat models within 8 seconds as `{"success", "message", "options": [{"value", "label"}]}`, sorted, with the model id as both `value` and `label`. This is the live-options shape CouchNight web's plugin settings form reads for the Model dropdown (couchnighthq/couchnight-web#10). A provider that lists none gives `success: true`, `options: []` and "The provider lists no chat models. Type the model name instead." A failure gives `success: false` and Cue's own message, never the provider's text. |
+
+Every route request, whatever its path, also starts a background load of the saved model when the provider has not loaded it (see `internal/warm` and the README's "Loading the model").

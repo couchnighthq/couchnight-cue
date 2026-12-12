@@ -11,7 +11,7 @@
     "display_name": "Cue",
     "summary": "CouchNight's assistant: ask for something to watch in plain words.",
     "description_markdown": "Cue is CouchNight's assistant. It uses a language model from a provider you choose (Ollama today) to answer requests such as \"something short and funny\" from your own libraries.",
-    "setup_markdown": "1. Fill in the provider address, and an API key if your provider needs one.\n2. Set the model (default `gemma4:26b`).\n3. Press Test connection. Cue checks that the address answers, the key is accepted, the model is installed, and the model can call tools.",
+    "setup_markdown": "1. Fill in the provider address, and an API key if your provider needs one, and press Save.\n2. Pick the model (default `gemma4:26b`). CouchNight's web app lists the provider's chat models; Silo's own web app takes the model name typed in. Press Save.\n3. Press Test connection. Cue checks that the address answers, the key is accepted, the model is installed, and the model can call tools.",
     "source_url": "https://github.com/couchnighthq/couchnight-cue",
     "publisher_name": "CouchNight",
     "license_spdx": "NOASSERTION"
@@ -27,13 +27,16 @@
       "description": "Cue's web routes."
     }
   ],
+  "http_routes": [
+    { "id": "admin-models", "method": "GET", "path": "/v1/admin/models", "access": "admin" }
+  ],
   "global_config_schema": [
     {
       "key": "settings",
-      "title": "Provider",
-      "description": "The model provider Cue uses, and how Cue talks.",
+      "title": "Provider and model",
+      "description": "The model provider Cue uses, the model it runs, and how Cue talks.",
       "required": true,
-      "json_schema": "{\"type\":\"object\",\"properties\":{\"provider\":{\"type\":\"string\",\"enum\":[\"ollama\"]},\"address\":{\"type\":\"string\"},\"api_key\":{\"type\":\"string\"},\"cloud_private\":{\"type\":\"boolean\"},\"chattiness\":{\"type\":\"string\",\"enum\":[\"brief\",\"normal\",\"chatty\"]}}}",
+      "json_schema": "{\"type\":\"object\",\"properties\":{\"provider\":{\"type\":\"string\",\"enum\":[\"ollama\"]},\"address\":{\"type\":\"string\"},\"api_key\":{\"type\":\"string\"},\"model\":{\"type\":\"string\",\"x-couchnight-options-route\":\"/v1/admin/models\"},\"cloud_private\":{\"type\":\"boolean\"},\"chattiness\":{\"type\":\"string\",\"enum\":[\"brief\",\"normal\",\"chatty\"]}}}",
       "admin_form": {
         "fields": [
           {
@@ -64,6 +67,14 @@
             "secret": true
           },
           {
+            "key": "model",
+            "label": "Model",
+            "description": "The model id as the provider lists it, for example gemma4:26b. CouchNight's web app lists the provider's chat models here.",
+            "control": "ADMIN_FORM_CONTROL_TEXT",
+            "placeholder": "gemma4:26b",
+            "default_value": "gemma4:26b"
+          },
+          {
             "key": "cloud_private",
             "label": "Cloud privacy",
             "description": "With a cloud provider, ask it not to keep or train on Cue's requests.",
@@ -81,25 +92,6 @@
               { "value": "normal", "label": "Normal" },
               { "value": "chatty", "label": "Chatty" }
             ]
-          }
-        ]
-      }
-    },
-    {
-      "key": "model",
-      "title": "Model",
-      "description": "The model Cue asks the provider to run. Leave it unsaved to use gemma4:26b.",
-      "required": false,
-      "json_schema": "{\"type\":\"object\",\"properties\":{\"model\":{\"type\":\"string\"}}}",
-      "admin_form": {
-        "fields": [
-          {
-            "key": "model",
-            "label": "Model",
-            "description": "The model id as the provider lists it, for example gemma4:26b.",
-            "control": "ADMIN_FORM_CONTROL_TEXT",
-            "placeholder": "gemma4:26b",
-            "default_value": "gemma4:26b"
           }
         ]
       }

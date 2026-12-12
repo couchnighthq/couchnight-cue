@@ -6,6 +6,7 @@ import (
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
 	"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/capability"
+	"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/config"
 	"github.com/Silo-Server/silo-plugin-sdk/pkg/pluginsdk/manifest"
 
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
@@ -50,17 +51,11 @@ func TestManifestDeclaresSettings(t *testing.T) {
 		t.Fatal("metadata.configuration_check is not true")
 	}
 
-	schemas := map[string]*pluginv1.ConfigSchema{}
-	for _, s := range m.GetGlobalConfigSchema() {
-		schemas[s.GetKey()] = s
+	schemas := m.GetGlobalConfigSchema()
+	if len(schemas) != 1 || schemas[0].GetKey() != settings.EntryKey {
+		t.Fatalf("global config entries = %v, want the one entry %q", schemas, settings.EntryKey)
 	}
-	if len(schemas) != 2 {
-		t.Fatalf("global config entries = %d, want settings and model", len(schemas))
-	}
-	main := schemas[settings.EntryKey]
-	if main == nil {
-		t.Fatalf("no %q entry", settings.EntryKey)
-	}
+	main := schemas[0]
 
 	key := field(t, main, "api_key")
 	if key == nil || !key.GetSecret() || key.GetControl() != pluginv1.AdminFormControl_ADMIN_FORM_CONTROL_PASSWORD {
@@ -86,24 +81,105 @@ func TestManifestDeclaresSettings(t *testing.T) {
 		t.Fatalf("chattiness default = %v, want normal", chattiness.GetDefaultValue())
 	}
 
-	for _, k := range []string{"address", "cloud_private"} {
+	for _, k := range []string{"address", "cloud_private", "model"} {
 		if field(t, main, k) == nil {
 			t.Fatalf("settings entry has no %q field", k)
 		}
 	}
-	if field(t, main, "model") != nil {
-		t.Fatal("the settings entry still has a model field; model is its own entry")
+}
+
+// settingsSchema returns the one config entry, "settings".
+func settingsSchema(t *testing.T) *pluginv1.ConfigSchema {
+	t.Helper()
+	m, err := manifest.Load(manifestJSON)
+	if err != nil {
+		t.Fatalf("manifest.Load: %v", err)
+	}
+	for _, s := range m.GetGlobalConfigSchema() {
+		if s.GetKey() == settings.EntryKey {
+			return s
+		}
+	}
+	t.Fatalf("no %q entry", settings.EntryKey)
+	return nil
+}
+
+func TestManifestDeclaresOnePanelWithModelOptions(t *testing.T) {
+	m, err := manifest.Load(manifestJSON)
+	if err != nil {
+		t.Fatalf("manifest.Load: %v", err)
+	}
+	if n := len(m.GetGlobalConfigSchema()); n != 1 {
+		t.Fatalf("global config entries = %d, want 1, so the form shows one panel", n)
+	}
+	main := settingsSchema(t)
+
+	mf := field(t, main, "model")
+	if mf == nil || mf.GetControl() != pluginv1.AdminFormControl_ADMIN_FORM_CONTROL_TEXT {
+		t.Fatalf("model field = %v, want a text control, so Silo's own web app shows a text box", mf)
+	}
+	if mf.GetDefaultValue().GetStringValue() != settings.DefaultModel {
+		t.Fatalf("model default = %v, want %q", mf.GetDefaultValue(), settings.DefaultModel)
+	}
+	if mf.GetRequired() {
+		t.Fatal("model field is required; an unsaved model uses the default")
 	}
 
-	model := schemas[settings.ModelEntryKey]
-	if model == nil || model.GetRequired() {
-		t.Fatalf("model entry = %v, want an entry with required false", model)
+	var schema struct {
+		Properties map[string]map[string]any `json:"properties"`
 	}
-	mf := field(t, model, "model")
-	if mf == nil || mf.GetControl() != pluginv1.AdminFormControl_ADMIN_FORM_CONTROL_TEXT || mf.GetDefaultValue().GetStringValue() != settings.DefaultModel {
-		t.Fatalf("model field = %v, want a text field with default %q", mf, settings.DefaultModel)
+	if err := json.Unmarshal([]byte(main.GetJsonSchema()), &schema); err != nil {
+		t.Fatalf("settings json_schema: %v", err)
 	}
-	if len(model.GetAdminForm().GetFields()) != 1 {
-		t.Fatalf("model entry has %d fields, want 1", len(model.GetAdminForm().GetFields()))
+	model := schema.Properties["model"]
+	if model == nil || model["type"] != "string" {
+		t.Fatalf("json_schema model property = %v, want a string", model)
+	}
+	if got := model["x-couchnight-options-route"]; got != "/v1/admin/models" {
+		t.Fatalf("model x-couchnight-options-route = %v, want /v1/admin/models", got)
+	}
+}
+
+func TestSettingsSchemaCompilesWithOptionsKeyword(t *testing.T) {
+	schema, err := config.CompileSchema(settingsSchema(t).GetJsonSchema())
+	if err != nil {
+		t.Fatalf("CompileSchema: %v", err)
+	}
+	value := map[string]any{
+		"provider":      "ollama",
+		"address":       "http://192.168.1.224:11434",
+		"api_key":       "",
+		"model":         "qwen3:32b",
+		"cloud_private": true,
+		"chattiness":    "normal",
+	}
+	if err := schema.Validate(value); err != nil {
+		t.Fatalf("Validate(%v): %v", value, err)
+	}
+}
+
+func TestManifestDeclaresModelsRoute(t *testing.T) {
+	m, err := manifest.Load(manifestJSON)
+	if err != nil {
+		t.Fatalf("manifest.Load: %v", err)
+	}
+	if err := manifest.Validate(m); err != nil {
+		t.Fatalf("manifest.Validate: %v", err)
+	}
+
+	var models *pluginv1.HttpRouteDescriptor
+	for _, r := range m.GetHttpRoutes() {
+		if r.GetPath() == "/v1/admin/model" || r.GetPath() == "/admin/model/" {
+			t.Fatalf("route %q still declares %s %s; the model page is gone", r.GetId(), r.GetMethod(), r.GetPath())
+		}
+		if r.GetNavigable() || r.GetNavigationKind() != "" || r.GetNavigationLabel() != "" {
+			t.Fatalf("route %q has an admin menu entry; Cue declares none", r.GetId())
+		}
+		if r.GetId() == "admin-models" {
+			models = r
+		}
+	}
+	if models == nil || models.GetMethod() != "GET" || models.GetPath() != "/v1/admin/models" || models.GetAccess() != "admin" {
+		t.Fatalf("admin-models = %v, want GET /v1/admin/models with access admin", models)
 	}
 }

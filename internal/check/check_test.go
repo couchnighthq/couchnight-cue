@@ -2,6 +2,7 @@ package check
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -118,7 +119,7 @@ func TestRunReportsNotOllama(t *testing.T) {
 }
 
 func TestRunReportsModelNotFound(t *testing.T) {
-	fake := fakeollama.New(fakeollama.Options{Models: []string{"gemma4:26b"}})
+	fake := fakeollama.New(fakeollama.Options{Models: []string{"qwen3:32b", "nomic-embed-text:latest", "gemma4:26b"}})
 	defer fake.Close()
 
 	got := run(t, settingsFor(fake.URL, "gemma4:26x"))
@@ -128,14 +129,40 @@ func TestRunReportsModelNotFound(t *testing.T) {
 	wantResults(t, got,
 		Result{Name: "address", Passed: true, Message: "passed"},
 		Result{Name: "api_key", Passed: true, Message: "not needed"},
-		Result{Name: "model", Passed: false, Message: "model gemma4:26x not found"},
+		Result{Name: "model", Passed: false, Message: "model gemma4:26x not found; the provider has gemma4:26b, qwen3:32b"},
 		Result{Name: "tool_call", Passed: false, Message: "not run"},
 	)
 	if fake.ChatCount() != 0 {
 		t.Fatalf("the fake got %d chat calls, want none", fake.ChatCount())
 	}
-	if !strings.Contains(got.Message(), "model gemma4:26x not found") || !strings.Contains(got.Message(), "Tool call: not run") {
-		t.Fatalf("Message() = %q", got.Message())
+	if want := "Model: model gemma4:26x not found; the provider has gemma4:26b, qwen3:32b."; !strings.Contains(got.Message(), want) || !strings.Contains(got.Message(), "Tool call: not run") {
+		t.Fatalf("Message() = %q, want it to contain %q", got.Message(), want)
+	}
+}
+
+func TestRunListsAtMost20Models(t *testing.T) {
+	var models []string
+	for i := 1; i <= 23; i++ {
+		models = append(models, fmt.Sprintf("model-%02d:1b", i))
+	}
+	fake := fakeollama.New(fakeollama.Options{Models: models})
+	defer fake.Close()
+
+	got := run(t, settingsFor(fake.URL, "gemma4:26x"))
+	want := "model gemma4:26x not found; the provider has " + strings.Join(models[:20], ", ") + " and 3 more"
+	if got.OK || got.Results[2].Message != want {
+		t.Fatalf("model result = %q, want %q", got.Results[2].Message, want)
+	}
+}
+
+func TestRunReportsModelNotFoundOnEmptyProvider(t *testing.T) {
+	fake := fakeollama.New(fakeollama.Options{Models: []string{"nomic-embed-text:latest"}})
+	defer fake.Close()
+
+	got := run(t, settingsFor(fake.URL, "gemma4:26b"))
+	want := "model gemma4:26b not found; the provider lists no chat models"
+	if got.OK || got.Results[2].Message != want {
+		t.Fatalf("model result = %q, want %q", got.Results[2].Message, want)
 	}
 }
 
@@ -150,7 +177,7 @@ func TestRunMatchesUntaggedModelToLatest(t *testing.T) {
 	tagged := fakeollama.New(fakeollama.Options{Models: []string{"gemma4:26b"}})
 	defer tagged.Close()
 	got := run(t, settingsFor(tagged.URL, "gemma4"))
-	if got.OK || got.Results[2].Message != "model gemma4 not found" {
+	if got.OK || got.Results[2].Message != "model gemma4 not found; the provider has gemma4:26b" {
 		t.Fatalf("gemma4 against gemma4:26b: %+v", got.Results)
 	}
 }
