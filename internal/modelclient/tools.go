@@ -10,7 +10,9 @@ import (
 	"github.com/couchnighthq/couchnight-cue/internal/settings"
 )
 
-// Tool names. The fake Ollama server's scripts in the route tests match them.
+// Names of the two structured answers Cue asks for. Each answer's schema is
+// a tool's parameters, so a provider could also be offered them as tools.
+// The fake Ollama server's scripts in the tests match the names.
 const (
 	ToolUnderstand = "understand"
 	ToolPick       = "pick"
@@ -95,7 +97,8 @@ func (c *Client) Understand(ctx context.Context, text string, turns []profilesto
 		history = append(history, tt)
 	}
 	system := "You help a household pick something to watch from their own media library. " +
-		"Call the understand tool once with what the latest ask wants. A follow-up (\"shorter\", \"not animated\") narrows the earlier turns' filters: keep what still applies. " +
+		"Today's date is " + c.now().Format("2006-01-02") + "; year filters such as \"recent\" or \"from the last five years\" count back from it. " +
+		"Record what the latest ask wants. A follow-up (\"shorter\", \"not animated\") narrows the earlier turns' filters: keep what still applies. " +
 		"Only lasting statements (\"I never want horror\", \"I love heists\") go in the remember fields. " + dataRule
 	user := quoted(map[string]any{
 		"ask":           text,
@@ -183,7 +186,7 @@ func (c *Client) Pick(ctx context.Context, text string, f ask.Filters, candidate
 	if !ok {
 		rule = chattinessRule[settings.ChattinessNormal]
 	}
-	system := fmt.Sprintf("You help a household pick something to watch. Call the pick tool once, choosing 3 to 6 titles only from the candidates by item_id. %s %s", rule, dataRule)
+	system := fmt.Sprintf("You help a household pick something to watch. Today's date is %s: a title from before it has been released. Choose 3 to 6 titles only from the candidates, by item_id. %s %s", c.now().Format("2006-01-02"), rule, dataRule)
 	user := quoted(map[string]any{"ask": text, "filters": f, "candidates": list})
 	var a pickArgs
 	if err := c.call(ctx, system, user, pickTool, &a); err != nil {
