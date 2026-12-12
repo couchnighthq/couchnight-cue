@@ -11,10 +11,11 @@
 // Ollama does ("client connection closed before llama-server finished
 // loading, aborting load").
 //
-// A test can also script the tool call each chat request gets (SetScript),
-// read every chat request it received (Chats), make the server drop every
-// chat request as if it were down (SetDown), and change the chat delay
-// (SetChatDelay).
+// A test can also script the answer each chat request gets (SetScript: a
+// tool call, or for a request with a "format" schema the same arguments as
+// the answer's JSON text), script raw answer text (SetText), read every chat
+// request it received (Chats), make the server drop every chat request as if
+// it were down (SetDown), and change the chat delay (SetChatDelay).
 package fakeollama
 
 import (
@@ -78,25 +79,41 @@ type Server struct {
 	loaded    map[string]bool
 	log       []Chat
 	script    func(Chat) map[string]any
+	text      func(Chat) (string, bool)
 	down      bool
 	chatDelay *time.Duration
 }
 
 // Chat is one /api/chat request the fake received.
 type Chat struct {
-	// Tool is the name of the first tool offered, or "" for none.
+	// Tool is the name of the first tool offered; for a request with a
+	// "format" schema and no tools, the schema's "title"; otherwise "".
 	Tool string
+	// Format reports whether the request sent a "format" schema.
+	Format bool
+	// Think is the request's "think" value, or nil when it sent none.
+	Think *bool
 	// Body is the raw request body, messages included.
 	Body string
 }
 
 // SetScript makes each chat request that offers tools answer with a call to
-// its first tool with the arguments fn returns. fn nil, or fn returning nil,
-// answers as Options.Tools says.
+// its first tool with the arguments fn returns, and each request with a
+// "format" schema answer with those arguments as its JSON text. fn nil, or
+// fn returning nil, answers as Options.Tools says.
 func (s *Server) SetScript(fn func(Chat) map[string]any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.script = fn
+}
+
+// SetText makes each chat request for which fn returns true answer with
+// fn's text and no tool call, ahead of any script: plain prose, broken JSON,
+// whatever a real model might write.
+func (s *Server) SetText(fn func(Chat) (string, bool)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.text = fn
 }
 
 // SetDown makes every chat request fail as if nothing answered: the fake
@@ -245,19 +262,29 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 				Name string `json:"name"`
 			} `json:"function"`
 		} `json:"tools"`
+		Format json.RawMessage `json:"format"`
+		Think  *bool           `json:"think"`
 	}
 	decodeErr := json.Unmarshal(raw, &req)
 	if readErr != nil {
 		decodeErr = readErr
 	}
-	c := Chat{Body: string(raw)}
+	c := Chat{Body: string(raw), Think: req.Think}
+	if len(req.Format) > 0 && string(req.Format) != "null" {
+		c.Format = true
+		var schema struct {
+			Title string `json:"title"`
+		}
+		_ = json.Unmarshal(req.Format, &schema)
+		c.Tool = schema.Title
+	}
 	if len(req.Tools) > 0 {
 		c.Tool = req.Tools[0].Function.Name
 	}
 	s.mu.Lock()
 	s.chats++
 	s.log = append(s.log, c)
-	down, script, delay := s.down, s.script, s.opts.ChatDelay
+	down, script, text, delay := s.down, s.script, s.text, s.opts.ChatDelay
 	if s.chatDelay != nil {
 		delay = *s.chatDelay
 	}
@@ -286,12 +313,22 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	if !s.load(r, req.Model) {
 		return
 	}
+	message := map[string]any{"role": "assistant", "content": ""}
+	if text != nil {
+		if t, ok := text(c); ok {
+			message["content"] = t
+			writeJSON(w, http.StatusOK, map[string]any{"model": req.Model, "message": message, "done": true})
+			return
+		}
+	}
 	var scripted map[string]any
-	if script != nil && len(req.Tools) > 0 && s.opts.Tools != ToolsUnsupported {
+	if script != nil && ((len(req.Tools) > 0 && s.opts.Tools != ToolsUnsupported) || (c.Format && len(req.Tools) == 0)) {
 		scripted = script(c)
 	}
-	message := map[string]any{"role": "assistant", "content": ""}
 	switch {
+	case scripted != nil && len(req.Tools) == 0:
+		answer, _ := json.Marshal(scripted)
+		message["content"] = string(answer)
 	case scripted != nil:
 		message["tool_calls"] = []any{map[string]any{"function": map[string]any{
 			"name": c.Tool, "arguments": scripted,

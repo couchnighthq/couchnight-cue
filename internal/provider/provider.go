@@ -92,12 +92,30 @@ type Tool struct {
 // Message is one turn of a chat: Role is "system", "user" or "assistant".
 type Message struct{ Role, Content string }
 
-// ChatRequest is one chat call: the model, the conversation so far and the
-// tools the model may call.
+// Format asks for a structured answer: the answer's text is one JSON value
+// that follows Schema. Name says what the answer is, such as "understand";
+// providers that want a name for the schema use it.
+type Format struct {
+	Name   string
+	Schema map[string]any
+}
+
+// ChatRequest is one chat call: the model, the conversation so far, and
+// either the tools the model may call or the format of its answer.
 type ChatRequest struct {
 	Model    string
 	Messages []Message
 	Tools    []Tool
+	// Format, when set, asks the provider to hold the answer's text to
+	// Format.Schema (Ollama's "format", a JSON-schema response format
+	// elsewhere). An adapter whose provider cannot do that sends the request
+	// without it; the caller checks the answer either way.
+	Format *Format
+	// Think lets a model that can reason before it answers do so. Cue
+	// leaves it off: reasoning makes each call many seconds slower and
+	// does not make Cue's short structured answers better. An adapter whose
+	// provider has a switch for it turns reasoning off when Think is false.
+	Think bool
 }
 
 // ChatResponse is the model's answer: text, tool calls, or both.
