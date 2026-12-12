@@ -172,9 +172,8 @@ func TestManifestDeclaresModelsRoute(t *testing.T) {
 		if r.GetPath() == "/v1/admin/model" || r.GetPath() == "/admin/model/" {
 			t.Fatalf("route %q still declares %s %s; the model page is gone", r.GetId(), r.GetMethod(), r.GetPath())
 		}
-		// The Cue page is a user menu entry (TestManifestDeclaresRoutes);
-		// any other menu entry would put Cue in Silo's admin menu.
-		if r.GetNavigationKind() != "user" && (r.GetNavigable() || r.GetNavigationKind() != "" || r.GetNavigationLabel() != "") {
+		// Only the Cue page (GET /) is a menu entry (TestManifestDeclaresRoutes).
+		if r.GetPath() != "/" && (r.GetNavigable() || r.GetNavigationKind() != "" || r.GetNavigationLabel() != "") {
 			t.Fatalf("route %q has an admin menu entry; Cue declares none", r.GetId())
 		}
 		if r.GetId() == "admin-models" {
