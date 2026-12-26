@@ -31,7 +31,7 @@ Silo's plugin settings form shows one panel, **Provider and model** (Silo settin
 | Key | What it is | Default |
 |---|---|---|
 | `provider` | the kind of server that runs the model; `ollama` only, the same type name Silo's own AI settings use | `ollama` |
-| `address` | the provider's base URL | `http://192.168.1.224:11434` |
+| `address` | the provider's base URL | `http://localhost:11434` |
 | `api_key` | a secret field; Cue sends it as a Bearer header, only to `address`, and only when it is set | empty |
 | `model` | the model id, such as `gemma4:26b` | `gemma4:26b` |
 | `cloud_private` | with a cloud provider, ask it not to keep or train on Cue's requests | on |
