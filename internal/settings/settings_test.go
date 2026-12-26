@@ -22,7 +22,7 @@ func TestParseDefaultsAndValues(t *testing.T) {
 	got := Parse(nil)
 	want := Settings{
 		Provider:     "ollama",
-		Address:      "http://192.168.1.224:11434",
+		Address:      "http://localhost:11434",
 		APIKey:       "",
 		Model:        "gemma4:26b",
 		CloudPrivate: true,

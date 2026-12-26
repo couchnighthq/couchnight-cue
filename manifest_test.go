@@ -147,7 +147,7 @@ func TestSettingsSchemaCompilesWithOptionsKeyword(t *testing.T) {
 	}
 	value := map[string]any{
 		"provider":      "ollama",
-		"address":       "http://192.168.1.224:11434",
+		"address":       "http://localhost:11434",
 		"api_key":       "",
 		"model":         "qwen3:32b",
 		"cloud_private": true,

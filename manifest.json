@@ -53,11 +53,11 @@
           {
             "key": "address",
             "label": "Address",
-            "description": "The provider's base URL, for example http://192.168.1.224:11434.",
+            "description": "The provider's base URL, for example http://localhost:11434.",
             "control": "ADMIN_FORM_CONTROL_TEXT",
-            "placeholder": "http://192.168.1.224:11434",
+            "placeholder": "http://localhost:11434",
             "required": true,
-            "default_value": "http://192.168.1.224:11434"
+            "default_value": "http://localhost:11434"
           },
           {
             "key": "api_key",

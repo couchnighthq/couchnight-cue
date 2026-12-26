@@ -28,7 +28,7 @@ const EntryKey = "settings"
 // Defaults for a fresh install with nothing saved.
 const (
 	DefaultProvider = "ollama"
-	DefaultAddress  = "http://192.168.1.224:11434"
+	DefaultAddress  = "http://localhost:11434"
 	DefaultModel    = "gemma4:26b"
 )
 
